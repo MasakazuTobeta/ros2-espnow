@@ -1,15 +1,9 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C6 | ESP32-S2 | ESP32-S3 |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | -------- |
-# Communication Module
+# ESP32 firmware
 
+The firmware forwards data between USB Serial/JTAG and ESP-NOW. The [CI workflow](../.github/workflows/compile.yaml) builds for ESP32-C3, ESP32-S3, and ESP32-C6 with ESP-IDF `release-v5.4`. The tracked [sdkconfig](sdkconfig) selects ESP32-S3. End-to-end board validation for this fork is pending.
 
+## Build and flash
 
-### Build and Flash
+Activate the ESP-IDF environment and work in `firmware/`. Identify the connected board's chip and serial port. Check that the configured target matches the chip. If it differs, run `idf.py set-target TARGET` with the actual chip target and review the resulting configuration changes. See the [firmware build instructions](../TEST.md#esp32-firmware).
 
-Build the project and flash it to the board, then run monitor tool to view serial output:
-
-```
-idf.py -p PORT build flash monitor
-```
-
-(To exit the serial monitor, type ``Ctrl-]``.)
+Run `idf.py build` first. When ready to write the board, replace `PORT` with its verified serial device and run `idf.py -p PORT flash monitor`. Press `Ctrl-]` to leave the monitor.

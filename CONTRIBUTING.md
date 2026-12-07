@@ -1,0 +1,24 @@
+# Contributing
+
+Fork the repository, create a feature branch, commit and push your changes to your fork, and open a pull request. Describe the behavior change and include your validation results.
+
+## Design and Implementation
+
+- Before implementing a feature or changing a protocol, create or update a short design note. Record the intended behavior, the chosen approach, and how to verify it. A section in the relevant package README is sufficient for a small change.
+- Choose the simplest design and implementation that meets the requirements. Keep documentation concise and link to the canonical specification when several components share it.
+- Keep cyclomatic complexity at or below 10 per Python or C++ function or method. When a function exceeds the limit, simplify its control flow or separate distinct responsibilities.
+- Follow ROS 2 coding standards and the naming conventions in the surrounding code. Explain any new dependency.
+- Use English for repository documentation, agent instructions, code comments, and user-facing messages. Update the relevant documentation when behavior, interfaces, or configuration procedures change.
+
+## Changing Communication Logic
+
+- Review both Python and ESP32 send/receive paths together.
+- Check frame delimiters, escaping, lengths, byte order, and structure layout.
+- `common_interface/msg/ByteArray.msg` has a limit of 1490 bytes. Distinguish this from wireless buffer limits.
+- ROS 2 topics are `/communication/broadcast` for outgoing data and `/communication/message` for incoming data.
+- Explain downstream effects when changing topic names, message types, parameters, or wire formats.
+- For wire format changes, document which host and firmware versions can communicate and how users should upgrade.
+
+Follow [TEST.md](TEST.md) for required tests and validation commands.
+
+See [TODO.md](TODO.md) for outstanding project tasks.

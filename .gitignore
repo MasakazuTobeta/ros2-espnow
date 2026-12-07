@@ -36,3 +36,6 @@ build/
 
 # ESP-IDF
 dependencies.lock
+
+# Local runtime files and session handoffs
+/.runtime/

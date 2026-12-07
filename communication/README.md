@@ -11,7 +11,13 @@ The `CommunicationDriver` node is responsible for handling serial communication 
 - Handles message framing with start and end delimiters and escape characters.
 
 ## Parameters
-- `port` (string): The serial port to use for communication. Default is `/dev/ttyACM0`.
+The `port` parameter selects the transmit device and defaults to `/dev/ttyACM0`. On normal startup the driver opens the receive device at `/dev/ttyACM0` even when `port` is overridden. An override can therefore send and receive through different boards, or startup can fail if the default device is absent.
+
+## Planned port discovery
+
+The fixed `/dev/ttyACM0` setup remains suitable for a known board. For setups where device names can change, the proposed driver would enumerate visible USB serial ports and match the device description and USB vendor/product IDs. A configured USB serial number or explicit port could distinguish identical boards.
+
+Skip locked ports. If exactly one available device matches, acquire an exclusive lock and keep the same open port for both receive and transmit. If the lock is lost to another process during selection, or several candidates remain, report the result without transmitting. Test selection with simulated port metadata and lock contention before trying it on hardware.
 
 ## Topics
 ### Published Topics
@@ -21,7 +27,7 @@ The `CommunicationDriver` node is responsible for handling serial communication 
 - `/communication/broadcast` (`common_interface/msg/ByteArray`): Listens for messages to send to the serial port.
 
 ## Usage
-1. Ensure the serial device is connected to the specified port.
+1. For a hardware test, confirm that the intended board is visible to the process at `/dev/ttyACM0` and follow the [test isolation rules](../TEST.md#network-isolation-and-forwarding-loops).
 2. Launch the node:
     ```sh
     ros2 run communication driver
