@@ -1,3 +1,4 @@
+#include "../common/serial_frame.hpp"
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <esp_log.h>
@@ -192,59 +193,29 @@ public:
 
     int read(uint8_t *buffer, size_t buffer_size)
     {
-        size_t total_len = 0;
-        while (total_len < buffer_size)
+        int received = -1;
+        while (received < 0)
         {
-            // Read each byte
             uint8_t byte;
-            int len = usb_serial_jtag_read_bytes(&byte, 1, pdMS_TO_TICKS(10));
-            // Check for the start delimiter and start reading the data
-            if (len > 0)
+            if (usb_serial_jtag_read_bytes(&byte, 1, pdMS_TO_TICKS(10)) > 0)
             {
-                if (byte == START_DELIMITER)
-                {
-                    total_len = 0; // Reset buffer if start delimiter is found
-                    std::memset(buffer, 0, buffer_size);
-                }
-                else if (byte == END_DELIMITER)
-                {
-                    break; // End delimiter found, exit the loop
-                }
-                else if (byte == ESCAPE_CHAR)
-                {
-                    // Read the next byte after escape character
-                    len = usb_serial_jtag_read_bytes(&byte, 1, pdMS_TO_TICKS(10));
-                    if (len > 0)
+                decoder.accept(byte, [&](const std::vector<uint8_t> &data) {
+                    if (data.size() <= buffer_size)
                     {
-                        buffer[total_len++] = byte;
+                        std::memcpy(buffer, data.data(), data.size());
+                        received = static_cast<int>(data.size());
                     }
-                }
-                else
-                {
-                    buffer[total_len++] = byte;
-                }
+                });
             }
         }
-        return total_len;
+        return received;
     }
+
+    bridge::Decoder decoder;
 
     void write(uint8_t *serialMessage, size_t len)
     {
-        // Combine start sequence, escaped message, and stop sequence into a single buffer
-        std::vector<uint8_t> combinedMessage;
-        combinedMessage.push_back(START_DELIMITER);
-
-        // Escape the message
-        for (size_t i = 0; i < len; ++i)
-        {
-            if (serialMessage[i] == START_DELIMITER || serialMessage[i] == END_DELIMITER || serialMessage[i] == ESCAPE_CHAR)
-            {
-                combinedMessage.push_back(ESCAPE_CHAR);
-            }
-            combinedMessage.push_back(serialMessage[i]);
-        }
-
-        combinedMessage.push_back(END_DELIMITER);
+        auto combinedMessage = bridge::encode(serialMessage, len);
         // Write the combined message in one go
         usb_serial_jtag_write_bytes(combinedMessage.data(), combinedMessage.size(), pdMS_TO_TICKS(10));
         // This blocks if there are no listener on the serial

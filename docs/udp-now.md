@@ -1,5 +1,7 @@
 # UDP-NOW emulator design
 
+The [development baseline](../udp_now/README.md) implements the current firmware byte-array transport and an opt-in shared Spinel network core. ROS proxy integration and the remaining platform behavior below are tracked in the baseline README.
+
 Run one Linux UDP-NOW process per virtual ESP32, alongside its driver. Allocate a raw pseudoterminal (PTY), report the slave device path for the driver's explicit serial port, and use the master end for the same [Spinel profile](usb-protocol.md) as the firmware. Both serial directions use that single device. Closing the emulator exercises the driver's serial disconnect path.
 
 Each UDP payload contains one complete [ESP-NOW application frame](discovery.md#provisional-wire-format), including the original sender MAC and CRC. Keep HDLC framing on the PTY. Compile the same C++ application sources into the ESP-IDF firmware and the Linux UDP-NOW executable. The shared code owns Spinel/HDLC processing, radio frame encoding and validation, advertisement scheduling, logical peer state, queue policy, ACKs, retries and duplicate suppression.

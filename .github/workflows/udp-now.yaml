@@ -1,0 +1,25 @@
+name: UDP-NOW
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop, main, master]
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        distro: [humble, jazzy]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg ROS_DISTRO=${{ matrix.distro }} -t udp-now-test udp_now
+      - run: >-
+          docker run --rm --network none -e ROS_LOCALHOST_ONLY=1
+          -v "$PWD:/src:ro" udp-now-test bash /src/udp_now/test/run.sh
+
+      - run: docker build --build-arg ROS_DISTRO=${{ matrix.distro }} -f bridge_driver/test/Dockerfile -t udp-now-proxy:${{ matrix.distro }} .
+      - run: bash bridge_driver/test/run-isolated.sh udp-now-proxy:${{ matrix.distro }}
+      - run: |
+          python3 -m venv /tmp/complexity
+          /tmp/complexity/bin/pip install lizard==1.17.10
+          /tmp/complexity/bin/lizard -C 10 bridge_driver/src firmware/common udp_now/main.cpp communication/communication/driver.py

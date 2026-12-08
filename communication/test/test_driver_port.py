@@ -30,3 +30,34 @@ def test_port_override_is_bidirectional():
     finally:
         os.close(slave)
         os.close(master)
+
+
+def test_fragmented_escape_sequence():
+    """Preserve escape state across reads, including escaped delimiters."""
+    from communication.driver import add_escape_to_message
+
+    class Input:
+        def __init__(self):
+            self.data = bytearray()
+
+        @property
+        def in_waiting(self):
+            return len(self.data)
+
+        def read(self, count):
+            data = bytes(self.data[:count])
+            del self.data[:count]
+            return data
+
+    driver = CommunicationDriver.__new__(CommunicationDriver)
+    driver.ser = Input()
+    driver.serial_read_buffer = bytearray()
+    driver.serial_frame_active = False
+    driver.serial_frame_escaped = False
+    payload = b'\x02\x03\x1b'
+    wire = add_escape_to_message(payload)
+    for byte in wire[:-1]:
+        driver.ser.data.append(byte)
+        assert driver.receive_message_from_serial() is None
+    driver.ser.data.append(wire[-1])
+    assert driver.receive_message_from_serial() == payload

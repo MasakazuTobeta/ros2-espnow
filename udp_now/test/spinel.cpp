@@ -1,0 +1,74 @@
+#include "../../firmware/common/network_core.hpp"
+#include <stdexcept>
+
+void require(bool value)
+{
+    if (!value) throw std::runtime_error("Spinel codec check failed");
+}
+
+bridge::Bytes command(uint32_t code, uint32_t property, const bridge::Bytes &value)
+{
+    bridge::Bytes message{0x81};
+    bridge::packed(message, code);
+    bridge::packed(message, property);
+    message.insert(message.end(), value.begin(), value.end());
+    return message;
+}
+
+void scheduling()
+{
+    bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2};
+    std::vector<uint16_t> sent;
+    bridge::NetworkCore core(local,
+        [&](const auto &, const auto &wire) {
+            sent.push_back(bridge::parse_radio(wire).function);
+            return true;
+        }, [](const auto &) { return true; });
+    core.usb(command(4, bridge::peers_property, peer));
+    bridge::Bytes configuration{1,3,123,0};
+    core.usb(command(3, bridge::advertise_property, configuration));
+    for (unsigned i = 0; i < 7; ++i) {
+        bridge::Bytes body(16);
+        body[7] = i;
+        auto wire = bridge::radio_frame(123, i == 6 ? 0x201 : 0x301, local, body);
+        auto value = peer;
+        bridge::number(value, wire.size(), 2);
+        value.insert(value.end(), wire.begin(), wire.end());
+        core.usb(command(3, bridge::stream_property, value));
+    }
+    core.receive(peer, bridge::radio_frame(123, 0x301, peer, bridge::Bytes(16)));
+    for (unsigned now = 1; now <= 7; ++now) core.tick(now);
+    require(sent == std::vector<uint16_t>({0x101,0x501,0x301,0x301,0x301,0x301,0x201}));
+}
+
+int main()
+{
+    scheduling();
+    bridge::Bytes check{'1','2','3','4','5','6','7','8','9'};
+    require(bridge::crc(check) == 0x29b1);
+    for (std::size_t size : {std::size_t(0), std::size_t(256), std::size_t(2000)}) {
+        bridge::Bytes payload(size);
+        for (std::size_t i = 0; i < size; ++i) payload[i] = i % 256;
+        auto encoded = bridge::hdlc(payload);
+        bridge::HdlcDecoder decoder;
+        unsigned calls = 0;
+        for (auto byte : encoded) decoder.accept(byte, [&](const auto &decoded) {
+            require(decoded == payload);
+            ++calls;
+        });
+        require(calls == 1);
+        encoded[1] ^= 1;
+        for (auto byte : encoded) decoder.accept(byte, [&](const auto &) {
+            ++calls;
+        });
+        require(calls == 1);
+    }
+    bridge::Bytes mac{2, 0, 0, 0, 0, 1};
+    auto wire = bridge::radio_frame(123, 0x301, mac, bridge::Bytes(8));
+    require(bridge::parse_radio(wire).function == 0x301);
+    wire.back() ^= 1;
+    bool rejected = false;
+    try { bridge::parse_radio(wire); }
+    catch (const std::out_of_range &) { rejected = true; }
+    require(rejected);
+}
