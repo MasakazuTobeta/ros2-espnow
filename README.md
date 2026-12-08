@@ -15,6 +15,8 @@ Both topics use [common_interface/msg/ByteArray](common_interface/msg/ByteArray.
 
 The [Python driver](communication/communication/driver.py) handles serial framing on the host. The [ESP32 firmware](firmware/main/esp_comms.cpp) transfers data between USB and the radio. Applications decide how to interpret messages, which peers take part in a task, and what to do when updates stop.
 
+See the [discovery design draft](docs/discovery.md) for the planned subscription advertisements and unicast destination selection.
+
 ## Development priorities
 
 - **Receive traffic from multiple peers.** The driver currently reads at most one frame per 100 ms timer callback. The first host-side test will simulate two peers sending at 10 Hz each and measure delivery, backlog, and latency.
