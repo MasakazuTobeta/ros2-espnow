@@ -8,4 +8,5 @@
 - [ ] Define branch, commit, and PR conventions.
 - [ ] Add key-based peer authentication and ESP-NOW traffic encryption in a future release.
 
-- [ ] Implement the [UDP-NOW emulator](docs/udp-now.md) for hardware-free driver integration tests.
+- [ ] Extend the [UDP-NOW baseline](udp_now/README.md) and shared firmware core to the planned Spinel and discovery protocol.
+- [ ] Complete C++ driver configuration management and adversarial reconnect/overload tests before release.

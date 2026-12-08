@@ -38,8 +38,8 @@ def remove_escape_from_message(data):
     return data
 class CommunicationDriver(Node):
 
-    def __init__(self, port = "/dev/ttyACM0"):
-        super().__init__("driver")
+    def __init__(self, port="/dev/ttyACM0", **node_options):
+        super().__init__("driver", **node_options)
         self.declare_parameter("port", port)
         
         self.port = self.get_parameter("port").get_parameter_value().string_value
@@ -47,6 +47,8 @@ class CommunicationDriver(Node):
             self.get_logger().error(f"Port parameter is not set, using default {port}")
             self.port = port
         self.serial_read_buffer = bytearray()
+        self.serial_frame_active = False
+        self.serial_frame_escaped = False
         
         # Open serial and flush
         self.ser = serial.Serial(self.port)
@@ -90,25 +92,34 @@ class CommunicationDriver(Node):
         self.ser.flush()
 
     def receive_message_from_serial(self):
-        start_delimiter = b'\x02'
-        end_delimiter = b'\x03'
-        escape_char = b'\x1B'
         while self.ser.in_waiting:
-            byte_read = self.ser.read(1)
-            if byte_read:
-                if byte_read == start_delimiter and not self.serial_read_buffer:
-                    self.serial_read_buffer.extend(byte_read)
-                elif byte_read == escape_char:
-                    self.serial_read_buffer.extend(self.ser.read())  # ignore escape char and read the next byte
-                elif byte_read == end_delimiter:
-                    self.serial_read_buffer.extend(byte_read)
-                    start_index = self.serial_read_buffer.find(start_delimiter)
-                    stop_index = len(self.serial_read_buffer) - 1
-                    data = self.serial_read_buffer[start_index + 1: stop_index]
-                    self.serial_read_buffer.clear()
-                    return data
-                else:
-                    self.serial_read_buffer.extend(byte_read)
+            byte = self.ser.read(1)
+            if self.serial_frame_escaped:
+                self.serial_frame_escaped = False
+                self.serial_read_buffer.extend(byte)
+            elif byte == b'\x02':
+                self.serial_frame_active = True
+                self.serial_read_buffer.clear()
+            elif self.serial_frame_active:
+                message = self.consume_serial_byte(byte)
+                if message is not None:
+                    return message
+            if len(self.serial_read_buffer) > 1490:
+                self.serial_frame_active = False
+                self.serial_read_buffer.clear()
+        return None
+
+    def consume_serial_byte(self, byte):
+        if byte == b'\x1b':
+            self.serial_frame_escaped = True
+        elif byte == b'\x03':
+            message = bytes(self.serial_read_buffer)
+            self.serial_read_buffer.clear()
+            self.serial_frame_active = False
+            return message
+        else:
+            self.serial_read_buffer.extend(byte)
+        return None
 
 def main():
     rclpy.init()

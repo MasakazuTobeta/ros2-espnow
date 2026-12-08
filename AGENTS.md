@@ -5,13 +5,15 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 ## Project Overview
 
 - A communication system connecting ROS 2 and ESP-NOW, referred to as SwarmTalk in existing documentation.
-- The host uses ROS 2 and Python. The ESP32 firmware uses ESP-IDF and C++.
+- The host uses ROS 2, with a legacy Python driver and a C++ development driver. The ESP32 firmware uses ESP-IDF and C++.
 - The basic data path is ROS 2 topics → serial communication → ESP32 → ESP-NOW.
 
 ## Main Directories
 
 | Path | Purpose |
 | --- | --- |
+| `bridge_driver/` | Runtime-typed C++ ROS driver and isolated integration tests |
+| `udp_now/` | Linux PTY/UDP emulator and transport tests |
 | `communication/` | ROS 2 communication driver and serial processing |
 | `common_interface/` | ROS 2 interfaces, including `ByteArray.msg` |
 | `firmware/` | ESP32 firmware; the current build source is `main/esp_comms.cpp` |

@@ -62,6 +62,10 @@ python3 test_all_examples.py
 These primarily check example data conversions; actual driver and wireless behavior require separate validation.
 `test_readme_examples.py` requires ROS 2 and a built `common_interface` package.
 
+### C++ driver and UDP-NOW
+
+Run the [UDP-NOW transport suite](udp_now/README.md) and the [isolated ROS proxy suite](bridge_driver/README.md#isolated-integration-test) on Humble and Jazzy. The proxy suite creates its own Docker internal network and two independent localhost-only ROS graphs. It removes the test containers and network on exit.
+
 ### ESP32 Firmware
 
 Activate the ESP-IDF environment before running these commands. The current CI uses ESP-IDF `release-v5.4`

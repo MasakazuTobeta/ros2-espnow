@@ -21,6 +21,8 @@ See the [discovery design draft](docs/discovery.md) for the planned subscription
 
 The planned first release of Action bridging supports cancellation of a single goal by UUID. Cancel-all and time-based cancellation requests are unsupported. See the [Action cancellation limit](docs/discovery.md#cancellation-limit-in-the-first-release).
 
+The [C++ development driver](bridge_driver/README.md) and [UDP-NOW emulator](udp_now/README.md) exercise the planned Topic, Service and Action bridge without hardware. Both use the Spinel profile. The existing Python driver remains available for legacy firmware.
+
 ## Development priorities
 
 - **Receive traffic from multiple peers.** The driver currently reads at most one frame per 100 ms timer callback. The first host-side test will simulate two peers sending at 10 Hz each and measure delivery, backlog, and latency.
