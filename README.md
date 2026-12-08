@@ -25,6 +25,13 @@ The required ROS 2 targets are Humble and Jazzy, with compatibility also targete
 
 ## Getting started
 
+Clone the latest development snapshot with a shallow history.
+
+```bash
+git clone --depth 1 --branch develop https://github.com/MasakazuTobeta/ros2-espnow.git
+cd ros2-espnow
+```
+
 Run experiments in Docker by default. From the repository root, start a ROS 2 container with the source mounted read-only. This example uses Jazzy. Set `distro=humble` to repeat it on Humble.
 
 ```bash
