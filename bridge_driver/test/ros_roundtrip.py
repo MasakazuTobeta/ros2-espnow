@@ -1,5 +1,6 @@
 """Exercise real ROS topic, service and action APIs on one isolated host."""
 import os
+import signal
 import sys
 import time
 import threading
@@ -99,8 +100,23 @@ def client(node):
     cancel = wait(second.cancel_goal_async())
     assert cancel.return_code == 0
     assert wait(second.get_result_async()).status == 5
+    check_offline_cache(cached, second.goal_id, service, int(sys.argv[2]))
     assert 'remote-server' in received
     print('PASS: ROS Topic, Service, Action feedback/result/cancel over UDP-NOW', flush=True)
+
+
+def check_offline_cache(cached, goal_id, service, radio_pid):
+    os.kill(radio_pid, signal.SIGTERM)
+    deadline = time.monotonic() + 3
+    while service.service_is_ready() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not service.service_is_ready(), 'Service proxy still online after USB loss'
+    request = Fibonacci.Impl.GetResultService.Request(goal_id=goal_id)
+    assert wait(cached.call_async(request), seconds=2).status == 5
+    deadline = time.monotonic() + 6
+    while cached.service_is_ready() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not cached.service_is_ready(), 'Cached Action proxy outlived retention'
 
 
 def main():

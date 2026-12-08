@@ -268,9 +268,9 @@ private:
         if (request_code(frame.function) || response_code(frame.function)) {
             if (frame.payload.size() < 8) { status(header, 3); return; }
             if (pending_.size() >= 50) { status(header, 12); return; }
-            track(mac, wire, frame);
         }
-        if (!send(mac, wire, header)) status(header, 12);
+        if (!send(mac, wire, header)) { status(header, 12); return; }
+        if (request_code(frame.function) || response_code(frame.function)) track(mac, wire, frame);
     }
     void track(const Bytes &mac, const Bytes &wire, const RadioFrame &frame)
     {

@@ -32,6 +32,10 @@ The driver derives scope and radio channel from the effective ROS domain, config
 
 Parameters are `port`, `config_file`, `protocol_namespace`, `discovery_timeout_sec`, `response_timeout_sec`, `result_retention_sec` and `goal_recovery_sec`. Defaults for the four durations are 5, 10, 60 and 10 seconds respectively. These are development defaults. USB failures clear pending exchanges and unfinished goals. Reconnection attempts reuse the configured serial path and reinstall the current configuration. A persistent PTY symlink or stable hardware path is required if the OS renumbers the device.
 
+Confirmed Action results remain available through the local proxy while USB is disconnected. The first confirmed result starts the retention timer. Discovery routes become usable after the radio confirms peer insertion. Once presence expires, the driver removes the peer after outstanding exchanges and active goal bindings release it. A new serial session clears stale radio registrations before rediscovery.
+
+The driver cancels queued requests when their exchange expires. Once a serial write has started, delivery is uncertain and the driver finishes the frame. A server-side driver rejects a duplicate SendGoal UUID and preserves the first requester’s MAC. Removing a goal also updates the retained ROS Status array. Scripted PTY tests cover expiry during USB backpressure, duplicate requests from a second peer and Status after result retention.
+
 ## Isolated integration test
 
 Build a test image and run two containers on a private Docker internal network:
@@ -48,4 +52,4 @@ Repeat with `humble`. Each container has its own localhost-only ROS graph and an
 
 This is a development implementation pending ESP32 cross-testing. The configuration management services (`get_config` and `edit_config`), full USB session synchronization and paged configuration transfer are pending. The shared network core still needs its ESP-IDF adapter. Its priority scheduler is covered by a deterministic unit test. Radio channel isolation and RF behavior are outside the current UDP transport model.
 
-Connection loss, competing servers, restart recovery and overload behavior need adversarial ROS integration tests before a release. The four duration defaults are provisional. Kilted and Lyrical test runs and ESP-IDF builds remain pending.
+The isolated suite also disconnects the client PTY, checks the cached result and waits for proxy withdrawal. A scripted PTY exercises the 20-peer limit, insertion refusal, expiry and replacement. Competing servers, restart recovery and sustained overload still need ROS integration coverage before release. The four duration defaults are provisional. Kilted and Lyrical test runs and ESP-IDF builds remain pending.

@@ -34,9 +34,10 @@ def main():
             assert port.startswith("/dev/pts/"), "Emulator failed to create a PTY"
             driver = subprocess.Popen([os.environ.get('BRIDGE_BINARY', '/tmp/ws/install/bridge_driver/lib/bridge_driver/driver'),
                                        '--ros-args', '-p', 'port:=' + port, '-p',
-                                       'config_file:=' + str(path / 'bridge.yaml')])
+                                       'config_file:=' + str(path / 'bridge.yaml'), '-p',
+                                       'result_retention_sec:=4.0'])
             result = subprocess.call(['python3', '/src/bridge_driver/test/ros_roundtrip.py',
-                                      'client' if side == '1' else 'server'])
+                                      role, str(radio.pid)])
             if driver.poll() is not None:
                 raise RuntimeError('C++ driver exited')
             sys.exit(result)

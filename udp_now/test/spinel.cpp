@@ -41,9 +41,34 @@ void scheduling()
     require(sent == std::vector<uint16_t>({0x101,0x501,0x301,0x301,0x301,0x301,0x201}));
 }
 
+void rejected_request_is_never_retried()
+{
+    bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2};
+    unsigned requests = 0;
+    bridge::Bytes response;
+    bridge::NetworkCore core(local, [&](const auto &, const auto &wire) {
+        if (bridge::parse_radio(wire).function == 0x301) ++requests;
+        return true;
+    }, [&](const auto &reply) { response = reply; return true; });
+    core.usb(command(4, bridge::peers_property, peer));
+    auto submit = [&](uint16_t code) {
+        auto wire = bridge::radio_frame(0, code, local, bridge::Bytes(16));
+        auto value = peer;
+        bridge::number(value, wire.size(), 2);
+        value.insert(value.end(), wire.begin(), wire.end());
+        core.usb(command(3, bridge::stream_property, value));
+    };
+    for (unsigned i = 0; i < 50; ++i) submit(0x201);
+    submit(0x301);
+    require(response == bridge::Bytes({0x81,6,0,12}));
+    for (unsigned now = 1; now <= 500; ++now) core.tick(now);
+    require(requests == 0);
+}
+
 int main()
 {
     scheduling();
+    rejected_request_is_never_retried();
     bridge::Bytes check{'1','2','3','4','5','6','7','8','9'};
     require(bridge::crc(check) == 0x29b1);
     for (std::size_t size : {std::size_t(0), std::size_t(256), std::size_t(2000)}) {
