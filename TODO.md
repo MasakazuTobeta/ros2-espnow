@@ -7,3 +7,5 @@
 - [ ] Add the ROS 2 build and unit test matrix to CI and automate the complexity check.
 - [ ] Define branch, commit, and PR conventions.
 - [ ] Add key-based peer authentication and ESP-NOW traffic encryption in a future release.
+
+- [ ] Implement the [UDP-NOW emulator](docs/udp-now.md) for hardware-free driver integration tests.

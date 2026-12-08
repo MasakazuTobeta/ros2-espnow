@@ -49,7 +49,7 @@ class CommunicationDriver(Node):
         self.serial_read_buffer = bytearray()
         
         # Open serial and flush
-        self.ser = serial.Serial(port)
+        self.ser = serial.Serial(self.port)
         self.ser.reset_input_buffer()
         self.ser.reset_output_buffer()
         self.ser.flush()
@@ -79,16 +79,15 @@ class CommunicationDriver(Node):
     def send_message_callback(self, msg: ByteArray):
         self.get_logger().info(f"Sending message with to serial port {self.port} with {len(msg.bytes)} bytes")
         try: 
-            self.send_message_to_serial(self.port, bytes(b''.join(msg.bytes)))
+            self.send_message_to_serial(bytes(b''.join(msg.bytes)))
         except Exception as e:
             self.get_logger().error(f"Failed to send message: {e}")
 
-    def send_message_to_serial(self, port, data: bytearray):
+    def send_message_to_serial(self, data: bytes):
         if len(data) > 1490:
             raise ValueError("Data size exceeds 1490 bytes")
-        with serial.Serial(port) as ser:
-            ser.write(add_escape_to_message(data))
-            ser.flush()
+        self.ser.write(add_escape_to_message(data))
+        self.ser.flush()
 
     def receive_message_from_serial(self):
         start_delimiter = b'\x02'

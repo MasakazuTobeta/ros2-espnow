@@ -11,7 +11,7 @@ The `CommunicationDriver` node is responsible for handling serial communication 
 - Handles message framing with start and end delimiters and escape characters.
 
 ## Parameters
-The `port` parameter selects the transmit device and defaults to `/dev/ttyACM0`. On normal startup the driver opens the receive device at `/dev/ttyACM0` even when `port` is overridden. An override can therefore send and receive through different boards, or startup can fail if the default device is absent.
+The startup ROS parameter `port` selects one serial device for both receive and transmit. It defaults to `/dev/ttyACM0`. To use a virtual tty, pass its actual path, for example `ros2 run communication driver --ros-args -p port:=/dev/pts/3`.
 
 ## Planned port discovery
 
@@ -39,5 +39,5 @@ Skip locked ports. If exactly one available device matches, acquire an exclusive
 - `remove_escape_from_message(data)`: Static method to remove escape characters from the message.
 - `serial_read_callback()`: Callback method for reading from the serial port.
 - `send_message_callback(msg)`: Callback method for sending messages to the serial port.
-- `send_message_to_serial(port, data)`: Method to send a message to the serial port.
+- `send_message_to_serial(data)`: Method to send a message to the serial port.
 - `receive_message_from_serial()`: Method to receive a message from the serial port.
