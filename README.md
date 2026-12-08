@@ -4,6 +4,8 @@ ros2-espnow is a ROS 2 bridge for exchanging data directly between mobile robots
 
 The first milestone is a three-robot state exchange. Each robot should receive updates from the other two. If one robot restarts, the remaining pair should keep exchanging updates, and the returning robot should resume automatically. Validation of this behavior is pending.
 
+Operate the first release only in a radio environment where all participating devices are trusted. ESP-NOW traffic is unencrypted, and the bridge accepts requests from discovered peers without authenticating their identity. See the [discovery trust model](docs/discovery.md#trust-model).
+
 ## Current interface
 
 | ROS 2 topic | How an application uses it |
@@ -16,6 +18,8 @@ Both topics use [common_interface/msg/ByteArray](common_interface/msg/ByteArray.
 The [Python driver](communication/communication/driver.py) handles serial framing on the host. The [ESP32 firmware](firmware/main/esp_comms.cpp) transfers data between USB and the radio. Applications decide how to interpret messages, which peers take part in a task, and what to do when updates stop.
 
 See the [discovery design draft](docs/discovery.md) for the planned subscription advertisements and unicast destination selection.
+
+The planned first release of Action bridging supports cancellation of a single goal by UUID. Cancel-all and time-based cancellation requests are unsupported. See the [Action cancellation limit](docs/discovery.md#cancellation-limit-in-the-first-release).
 
 ## Development priorities
 
