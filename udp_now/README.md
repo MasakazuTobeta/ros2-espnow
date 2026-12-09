@@ -23,7 +23,7 @@ docker run --rm --network none -e ROS_LOCALHOST_ONLY=1 \
 
 The test starts three independent emulator processes and three real driver nodes with separate ROS topic remaps. It sends unique data, every byte value and the payload limit through the normal ROS publishing entry point, checks exactly one delivery per receiving peer during a one-second observation window, checks zero reflected messages at the origin and reverses the sender. Firmware compilation and physical radio interoperability require separate validation.
 
-Validation was run on the working tree based on `a6d9b1d`, using the Docker commands above for Humble and Jazzy with localhost-only ROS discovery and no external test network. The shared codec unit test covers empty, all-byte and maximum-length frames and rejection of oversized serial frames. The driver regression tests cover a ROS port override and an escape sequence arriving one byte at a time. Hardware tests and the ESP-IDF target builds remain pending.
+Validation was run on the working tree based on `a6d9b1d`, using the Docker commands above for Humble and Jazzy with localhost-only ROS discovery and no external test network. The shared codec unit test covers empty, all-byte and maximum-length frames and rejection of oversized serial frames. The driver regression tests cover a ROS port override and an escape sequence arriving one byte at a time. The legacy firmware has also built for ESP32-C3, S3 and C6 with ESP-IDF release-v5.4. Physical radio interoperability remains unverified.
 
 
 ## Spinel transport

@@ -1,12 +1,10 @@
 import serial
 import rclpy
-import rclpy.logging
 from rclpy.node import Node
 from common_interface.msg import ByteArray
 import time
 
-    
-@staticmethod
+
 def add_escape_to_message(data):
     start_delimiter = 0x02
     end_delimiter = 0x03
@@ -21,21 +19,7 @@ def add_escape_to_message(data):
     escaped_data.append(end_delimiter)  # Add end byte
     return bytes(escaped_data)
 
-@staticmethod
-def remove_escape_from_message(data):
-    start_delimiter = b'\x02'
-    end_delimiter = b'\x03'
-    escape_char = b'\x1B'
 
-    data = data.replace(escape_char + start_delimiter, start_delimiter)
-    data = data.replace(escape_char + end_delimiter, end_delimiter)
-    data = data.replace(escape_char + escape_char, escape_char)
-
-    if data[0] == start_delimiter[0]:
-        data = data[1:]
-    if data[-1] == end_delimiter[0]:
-        data = data[:-1]
-    return data
 class CommunicationDriver(Node):
 
     def __init__(self, port="/dev/ttyACM0", **node_options):
@@ -63,13 +47,11 @@ class CommunicationDriver(Node):
         timer_period = 0.1  # seconds
         
         self.timer = self.create_timer(timer_period, self.serial_read_callback)
-        self.last_received_time = time.time()
         self.message_broadcast_subscriber = self.create_subscription(ByteArray, "/communication/broadcast", self.send_message_callback, 10)
         self.get_logger().info("CommunicationDriver has started.")
 
     def serial_read_callback(self):
         try:
-            received_message = None
             received_message = self.receive_message_from_serial()
             if received_message:
                 message = ByteArray(bytes=[bytes([b]) for b in received_message])
@@ -81,7 +63,7 @@ class CommunicationDriver(Node):
     def send_message_callback(self, msg: ByteArray):
         self.get_logger().info(f"Sending message with to serial port {self.port} with {len(msg.bytes)} bytes")
         try: 
-            self.send_message_to_serial(bytes(b''.join(msg.bytes)))
+            self.send_message_to_serial(b''.join(msg.bytes))
         except Exception as e:
             self.get_logger().error(f"Failed to send message: {e}")
 

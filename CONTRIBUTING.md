@@ -10,6 +10,10 @@ Fork the repository, create a feature branch, commit and push your changes to yo
 - Follow ROS 2 coding standards and the naming conventions in the surrounding code. Explain any new dependency.
 - Use English for repository documentation, agent instructions, code comments, and user-facing messages. Update the relevant documentation when behavior, interfaces, or configuration procedures change.
 
+## Local data
+
+Create `.runtime/` at the repository root for machine-specific YAML, device mappings, captures, experiment results, logs, handoffs and persistent local build outputs. Git and the root Docker build context ignore this directory. Keep shared test fixtures, configuration examples and design documents in their respective packages. Use a temporary workspace for disposable container builds. If storing a ROS workspace under `.runtime/`, create `.runtime/COLCON_IGNORE` to skip it during package discovery.
+
 ## Changing Communication Logic
 
 - Review both Python and ESP32 send/receive paths together.

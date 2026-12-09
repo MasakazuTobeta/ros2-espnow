@@ -1,6 +1,6 @@
 # Communication Driver Node
 
-![ROS Communication Topics](../_site/on-board-ros.svg)
+![ROS Communication Topics](on-board-ros.svg)
 
 ## Overview
 The `CommunicationDriver` node is responsible for handling serial communication between a ROS 2 system and an external device. It reads messages from the serial port, processes them, and publishes them to a ROS topic. It also listens to a ROS topic for messages to send to the serial port.
@@ -35,8 +35,7 @@ Skip locked ports. If exactly one available device matches, acquire an exclusive
 
 ## Code Structure
 - `CommunicationDriver`: Main class handling the serial communication.
-- `add_escape_to_message(data)`: Static method to add escape characters to the message.
-- `remove_escape_from_message(data)`: Static method to remove escape characters from the message.
+- `add_escape_to_message(data)`: Function to add escape characters to the message.
 - `serial_read_callback()`: Callback method for reading from the serial port.
 - `send_message_callback(msg)`: Callback method for sending messages to the serial port.
 - `send_message_to_serial(data)`: Method to send a message to the serial port.

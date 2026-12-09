@@ -50,7 +50,6 @@ struct Action {
     std::string name, type;
     uint32_t name_hash, type_hash;
     bool remote;
-    rclcpp::QoS feedback_qos{10};
     std::shared_ptr<TypeLibrary> library;
     std::shared_ptr<Message> feedback;
     rclcpp::GenericPublisher::SharedPtr publisher;
@@ -152,9 +151,9 @@ private:
     {
         if (!allowed.count(value)) throw std::runtime_error("Invalid QoS policy: " + value);
     }
-    rclcpp::QoS qos(const YAML::Node &entry)
+    rclcpp::QoS qos(const YAML::Node &entry, const char *key = "qos")
     {
-        auto settings = entry["qos"] ? entry["qos"] : YAML::Node(YAML::NodeType::Map);
+        auto settings = entry[key] ? entry[key] : YAML::Node(YAML::NodeType::Map);
         keys(settings, {"depth", "reliability", "durability", "history"});
         int depth = settings["depth"].as<int>(10);
         auto reliability = settings["reliability"].as<std::string>("reliable");
@@ -166,10 +165,8 @@ private:
         choice(history, {"keep_last", "keep_all"});
         rclcpp::QoS value(depth);
         if (history == "keep_all") value.keep_all();
-        if (settings["reliability"].as<std::string>("reliable") == "best_effort")
-            value.best_effort();
-        if (settings["durability"].as<std::string>("volatile") == "transient_local")
-            value.transient_local();
+        if (reliability == "best_effort") value.best_effort();
+        if (durability == "transient_local") value.transient_local();
         return value;
     }
     rclcpp::GenericSubscription::SharedPtr filtered_subscription(
@@ -230,7 +227,7 @@ private:
         }
         topics_.push_back(item);
     }
-    Rpc *rpc(const std::string &name, const std::string &type, bool remote,
+    void rpc(const std::string &name, const std::string &type, bool remote,
              uint32_t name_hash, uint32_t type_hash, uint16_t operation, const std::string &kind,
              const rmw_qos_profile_t &quality = rmw_qos_profile_services_default)
     {
@@ -240,9 +237,7 @@ private:
         item->type_hash = type_hash;
         item->operation = operation;
         item->kind = kind;
-        auto pointer = item.get();
         rpcs_.push_back(std::move(item));
-        return pointer;
     }
     void add_service(const YAML::Node &entry)
     {
@@ -256,38 +251,36 @@ private:
         auto name = entry["name"].as<std::string>();
         auto type = entry["type"].as<std::string>();
         bool remote = entry["role"].as<std::string>() == "client";
-        rpc(name + "/_action/send_goal", type + "_SendGoal", remote,
-            hash(name), hash(type), 0x401, "actions", qos(entry).get_rmw_qos_profile());
-        rpc(name + "/_action/cancel_goal", "action_msgs/srv/CancelGoal", remote,
-            hash(name), hash(type), 0x403, "actions", qos(entry).get_rmw_qos_profile());
-        rpc(name + "/_action/get_result", type + "_GetResult", remote,
-            hash(name), hash(type), 0x405, "actions", qos(entry).get_rmw_qos_profile());
         auto action = std::make_shared<Action>();
         action->name = name;
         action->type = type;
         action->name_hash = hash(name);
         action->type_hash = hash(type);
+        auto quality = qos(entry).get_rmw_qos_profile();
+        rpc(name + "/_action/send_goal", type + "_SendGoal", remote,
+            action->name_hash, action->type_hash, 0x401, "actions", quality);
+        rpc(name + "/_action/cancel_goal", "action_msgs/srv/CancelGoal", remote,
+            action->name_hash, action->type_hash, 0x403, "actions", quality);
+        rpc(name + "/_action/get_result", type + "_GetResult", remote,
+            action->name_hash, action->type_hash, 0x405, "actions", quality);
         action->remote = remote;
         action->library = std::make_shared<TypeLibrary>(type);
         action->feedback = std::make_shared<Message>(*action->library, "_FeedbackMessage");
-        YAML::Node feedback_settings(YAML::NodeType::Map);
-        if (entry["feedback_qos"]) feedback_settings["qos"] = entry["feedback_qos"];
-        action->feedback_qos = qos(feedback_settings);
-        setup_updates(action);
+        setup_updates(action, qos(entry, "feedback_qos"));
         actions_.push_back(action);
     }
-    void setup_updates(const std::shared_ptr<Action> &action)
+    void setup_updates(const std::shared_ptr<Action> &action, const rclcpp::QoS &feedback_qos)
     {
         auto feedback_name = action->name + "/_action/feedback";
         auto status_name = action->name + "/_action/status";
         if (action->remote) {
             action->publisher = create_generic_publisher(
-                feedback_name, action->type + "_FeedbackMessage", action->feedback_qos);
+                feedback_name, action->type + "_FeedbackMessage", feedback_qos);
             action->status_publisher = create_publisher<action_msgs::msg::GoalStatusArray>(
                 status_name, rclcpp::QoS(1).transient_local());
         } else {
             action->subscription = create_generic_subscription(
-                feedback_name, action->type + "_FeedbackMessage", action->feedback_qos,
+                feedback_name, action->type + "_FeedbackMessage", feedback_qos,
                 [this, weak = std::weak_ptr<Action>(action)](std::shared_ptr<rclcpp::SerializedMessage> message) {
                     auto action = weak.lock();
                     if (!action) return;
