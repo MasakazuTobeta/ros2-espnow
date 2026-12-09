@@ -12,7 +12,7 @@ The [C++ driver](bridge_driver/README.md) bridges YAML-configured ROS 2 Topics, 
 
 The current [ESP32 firmware](firmware/README.md) and [Python driver](communication/README.md) use the legacy byte-array protocol. Applications publish to `/communication/broadcast` and receive on `/communication/message` using [ByteArray](common_interface/msg/ByteArray.msg). Connecting the C++ driver to real hardware requires the planned ESP-IDF Spinel adapter.
 
-Humble and Jazzy run in the [ROS CI matrix](.github/workflows/udp-now.yaml). Kilted and Lyrical are additional compatibility targets. The [firmware workflow](.github/workflows/compile.yaml) builds for ESP32-C3, S3 and C6.
+The [ROS CI matrix](.github/workflows/udp-now.yaml) covers Humble, Iron, Jazzy, Kilted and Lyrical. The [firmware workflow](.github/workflows/compile.yaml) builds for ESP32-C3, S3 and C6.
 
 ## Getting started
 

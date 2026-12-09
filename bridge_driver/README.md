@@ -1,6 +1,6 @@
 # C++ development driver
 
-The `bridge_driver` ROS package connects the planned Spinel interface to runtime-typed ROS endpoints. It uses generic subscriptions/publishers for topics and dynamically loaded ROS type support and introspection for service requests/responses. Action forwarding uses the generated SendGoal, CancelGoal and GetResult services plus FeedbackMessage and GoalStatus topics. The generated service types and message fields come from the installed interface packages. No application service or action type registry is compiled into the driver.
+The `bridge_driver` ROS package connects the planned Spinel interface to runtime-typed ROS endpoints. It uses generic subscriptions/publishers for topics and dynamically loaded ROS type support and introspection for service requests/responses. Action forwarding uses the generated SendGoal, CancelGoal and GetResult services plus FeedbackMessage and GoalStatus topics. The generated service types and message fields come from the installed interface packages. No application service or action type registry is compiled into the driver. On Iron, the generic C++ library can omit the service lookup symbol. In that case the driver loads the Fast DDS C++ service handle for the static Fast DDS RMW, or the C++ introspection handle for introspection-based middleware.
 
 Start UDP-NOW with `protocol: spinel`, then pass its PTY and the bridge YAML:
 
@@ -22,7 +22,7 @@ services:
     role: client
 actions:
   - name: /fib
-    type: action_tutorials_interfaces/action/Fibonacci
+    type: example_interfaces/action/Fibonacci
     role: client
 ```
 
@@ -46,10 +46,10 @@ docker build --build-arg ROS_DISTRO=jazzy \
 bash bridge_driver/test/run-isolated.sh udp-now-proxy:jazzy
 ```
 
-Repeat with `humble`. Each container has its own localhost-only ROS graph and an independent UDP-NOW and C++ driver process. The client exercises remote Topic reception, a Service round trip, bidirectional Topic reflection suppression, Action Feedback, successful Result, cancellation, bulk-cancel rejection, duplicate Goal UUID rejection and cached Result retrieval. The ROS interfaces used in the test are never included or linked into the driver. Both distributions have passed this test. A native-UDP cross-host run on Jazzy also passed between an x86_64 PC and a Jetson AGX Orin (aarch64), with client and server roles reversed in a second run. Both hosts used localhost-only ROS discovery. The cross-host run covered the same Topic, Service and Action assertions.
+Substitute any distribution in the [PR test matrix](../TEST.md#required-checks). Each container has its own localhost-only ROS graph and an independent UDP-NOW and C++ driver process. The client exercises remote Topic reception, a Service round trip, bidirectional Topic reflection suppression, Action Feedback, successful Result, cancellation, bulk-cancel rejection, duplicate Goal UUID rejection and cached Result retrieval. The ROS interfaces used in the test are never included or linked into the driver. A native-UDP cross-host run on Jazzy also passed between an x86_64 PC and a Jetson AGX Orin (aarch64), with client and server roles reversed in a second run. Both hosts used localhost-only ROS discovery. The cross-host run covered the same Topic, Service and Action assertions.
 
 ## Remaining work
 
 This is a development implementation pending ESP32 cross-testing. The configuration management services (`get_config` and `edit_config`), full USB session synchronization and paged configuration transfer are pending. The shared network core still needs its ESP-IDF adapter. Its priority scheduler is covered by a deterministic unit test. Radio channel isolation and RF behavior are outside the current UDP transport model.
 
-The isolated suite also disconnects the client PTY, checks the cached result and waits for proxy withdrawal. A scripted PTY exercises the 20-peer limit, insertion refusal, expiry and replacement. Competing servers, restart recovery and sustained overload still need ROS integration coverage before release. The four duration defaults are provisional. Kilted and Lyrical test runs and cross-testing with a Spinel-capable ESP32 remain pending.
+The isolated suite also disconnects the client PTY, checks the cached result and waits for proxy withdrawal. A scripted PTY exercises the 20-peer limit, insertion refusal, expiry and replacement. Competing servers, restart recovery and sustained overload still need ROS integration coverage before release. The four duration defaults are provisional. Cross-testing with a Spinel-capable ESP32 remains pending.

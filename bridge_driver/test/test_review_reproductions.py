@@ -1,4 +1,5 @@
 """Regression expectations for delayed USB requests and multi-peer Action state."""
+from contextlib import contextmanager
 import os
 import pty
 import struct
@@ -9,7 +10,7 @@ import zlib
 import pytest
 import rclpy
 from action_msgs.msg import GoalStatus, GoalStatusArray
-from action_tutorials_interfaces.action import Fibonacci
+from example_interfaces.action import Fibonacci
 from example_interfaces.srv import AddTwoInts
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.serialization import deserialize_message, serialize_message
@@ -21,7 +22,7 @@ LOCAL, A, B = (bytes([2, 0, 0, 0, 0, n]) for n in range(3))
 SEND = Fibonacci.Impl.SendGoalService
 RESULT = Fibonacci.Impl.GetResultService
 STATUS_QOS = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-ACTION = 'action_tutorials_interfaces/action/Fibonacci'
+ACTION = 'example_interfaces/action/Fibonacci'
 SUM = 'example_interfaces/srv/AddTwoInts'
 
 
@@ -47,6 +48,16 @@ def until(predicate, node=None, timeout=3):
 
 
 class Radio(Device):
+    def handshake(self):
+        tid, _ = self.expect(2, 2000000, timeout=5)
+        self.reply(tid, 6, 2000000, struct.pack('<H6sHH', 1, LOCAL, 1470, 20))
+        tid, _ = self.expect(3, 2000001)
+        self.reply(tid, 6, 2000001, b'')
+        tid, config_bytes = self.expect(3, 2000002)
+        self.initial_server = len(config_bytes) > 4
+        self.reply(tid, 6, 2000002, config_bytes)
+        return config_bytes
+
     def register(self, mac, advertisement):
         self.advertise(mac, advertisement)
         tid, value = self.expect(4, 2000001)
@@ -86,13 +97,7 @@ def setup(tmp_path):
                 '-p', 'port:=' + os.ttyname(slave), '-p', 'config_file:=' + str(config),
                 '-p', f'response_timeout_sec:={timeout}', '-p', 'result_retention_sec:=0.3',
                 '-p', 'discovery_timeout_sec:=30.0'], stderr=output)
-        tid, _ = device.expect(2, 2000000)
-        device.reply(tid, 6, 2000000, struct.pack('<H6sHH', 1, LOCAL, 1470, 20))
-        tid, _ = device.expect(3, 2000001)
-        device.reply(tid, 6, 2000001, b'')
-        tid, config_bytes = device.expect(3, 2000002)
-        device.initial_server = len(config_bytes) > 4
-        device.reply(tid, 6, 2000002, config_bytes)
+        device.handshake()
 
     try:
         yield node, device, start, log
@@ -237,3 +242,38 @@ def test_only_unsent_goal_reservation_is_released(setup):
     device.inject(A, 0x402, payload[:8] + serialize_message(SEND.Response(accepted=True)))
     until(retry.done, node)
     assert retry.result().accepted
+
+
+@contextmanager
+def attached_radio(port):
+    master, slave = pty.openpty()
+    try:
+        port.symlink_to(os.ttyname(slave))
+        yield Radio(master)
+    finally:
+        port.unlink(missing_ok=True)
+        os.close(master)
+        os.close(slave)
+
+
+def test_reconnect_replays_topic_configuration(tmp_path):
+    port = tmp_path / 'bridge-port'
+    config = tmp_path / 'bridge.yaml'
+    config.write_text('topics: [{name: /state, type: std_msgs/msg/String, directions: [rx]}]')
+    driver = None
+    try:
+        with attached_radio(port) as original:
+            driver = subprocess.Popen([
+                '/tmp/ws/install/bridge_driver/lib/bridge_driver/driver', '--ros-args',
+                '-p', f'port:={port}', '-p', f'config_file:={config}'])
+            expected = original.handshake()
+            assert len(expected) == 13  # Advertisement header and one topic descriptor.
+        port.touch()
+        time.sleep(2.3)  # Allow the one-second reconnect timer to retry the non-TTY.
+        port.unlink()
+        with attached_radio(port) as replacement:
+            assert replacement.handshake() == expected
+    finally:
+        if driver is not None:
+            driver.terminate()
+            driver.wait(timeout=5)

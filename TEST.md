@@ -25,9 +25,9 @@ A missed delivery, duplicate delivery, or extra transmission fails the test.
 ## Required Checks
 
 - Add or update unit tests for changed behavior. For a bug fix, include a regression test that fails on the original implementation. Use simulated serial input for host tests so they can run in CI without hardware.
-- Run builds and unit tests in pull request CI. Humble and Jazzy must pass. Also target compatibility with Kilted and Lyrical and report their CI results separately.
+- Run builds and unit tests in pull request CI. Report a separate result for each target distribution: Humble, Iron, Jazzy, Kilted and Lyrical.
 
-The current [workflow](.github/workflows/compile.yaml) builds firmware on PRs targeting `main` or `master`. PRs targeting `develop` do not trigger it. The [UDP-NOW workflow](.github/workflows/udp-now.yaml) runs the Humble and Jazzy suites on PRs targeting `develop`. Record locally executed checks and outstanding coverage in the PR.
+PRs targeting `develop`, `main` or `master` run the [ESP-IDF build matrix](.github/workflows/compile.yaml) for ESP32-C3, S3 and C6 and the [UDP-NOW integration suite](.github/workflows/udp-now.yaml) for all five target distributions. The driver tests exercise reconnection and configuration replay using a replacement PTY. Record locally executed checks and outstanding coverage in the PR.
 
 Where relevant, validate empty payloads, boundary sizes, delimiter and escape bytes, fragmented reads, and malformed frames.
 
@@ -37,7 +37,7 @@ Validate communication changes with simulated input and relevant hardware tests.
 
 ### C++ driver and UDP-NOW
 
-Run the [UDP-NOW transport suite](udp_now/README.md) and the [isolated ROS proxy suite](bridge_driver/README.md#isolated-integration-test) on Humble and Jazzy. The proxy suite creates its own Docker internal network and two independent localhost-only ROS graphs. It removes the test containers and network on exit.
+Run the [UDP-NOW transport suite](udp_now/README.md) and the [isolated ROS proxy suite](bridge_driver/README.md#isolated-integration-test) on each target distribution. The proxy suite creates its own Docker internal network and two independent localhost-only ROS graphs. It removes the test containers and network on exit.
 
 ### ESP32 Firmware
 

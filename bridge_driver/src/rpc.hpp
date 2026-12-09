@@ -11,7 +11,7 @@ public:
         const rmw_qos_profile_t &quality = rmw_qos_profile_services_default)
         : name(std::move(name)), remote(remote), library(type),
           request(library, "_Request"), response(library, "_Response"), node_(node),
-          support_(library.load<rosidl_service_type_support_t>("service")), quality_(quality)
+          support_(library.service_support()), quality_(quality)
     {
         if (!remote) {
             auto options = rcl_client_get_default_options();

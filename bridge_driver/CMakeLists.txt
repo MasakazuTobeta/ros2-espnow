@@ -11,7 +11,9 @@ find_package(yaml-cpp REQUIRED)
 add_executable(driver src/driver.cpp)
 target_compile_features(driver PRIVATE cxx_std_17)
 target_compile_options(driver PRIVATE -Wall -Wextra)
-ament_target_dependencies(driver rclcpp rcl rmw ament_index_cpp rosidl_typesupport_introspection_cpp action_msgs)
-target_link_libraries(driver yaml-cpp ${CMAKE_DL_LIBS})
+target_link_libraries(driver PRIVATE
+  rclcpp::rclcpp rcl::rcl rmw::rmw ament_index_cpp::ament_index_cpp
+  rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp
+  action_msgs::action_msgs__rosidl_typesupport_cpp yaml-cpp ${CMAKE_DL_LIBS})
 install(TARGETS driver DESTINATION lib/${PROJECT_NAME})
 ament_package()

@@ -8,8 +8,9 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        distro: [humble, jazzy]
+        distro: [humble, iron, jazzy, kilted, lyrical]
     steps:
       - uses: actions/checkout@v4
       - run: docker build --build-arg ROS_DISTRO=${{ matrix.distro }} -t udp-now-test udp_now

@@ -23,7 +23,7 @@ def main():
             ('rx' if side == '1' else 'tx') + ']}\n'
             '  - {name: /command, type: std_msgs/msg/String, directions: [tx, rx]}\n'
             f'services:\n  - {{name: /sum, type: example_interfaces/srv/AddTwoInts, role: {role}}}\n'
-            f'actions:\n  - {{name: /fib, type: action_tutorials_interfaces/action/Fibonacci, role: {role}}}\n')
+            f'actions:\n  - {{name: /fib, type: example_interfaces/action/Fibonacci, role: {role}}}\n')
         radio = subprocess.Popen(['/tmp/udp-build/udp-now', str(path / 'radio.yaml')],
                                  stdout=subprocess.PIPE, text=True)
         driver = None

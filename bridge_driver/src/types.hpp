@@ -34,6 +34,23 @@ public:
     {
         if (cpp_) dlclose(cpp_);
         if (introspection_) dlclose(introspection_);
+        if (service_library_) dlclose(service_library_);
+    }
+    const rosidl_service_type_support_t *service_support()
+    {
+        using Handle = const rosidl_service_type_support_t *(*)();
+        auto suffix = "__get_service_type_support_handle__" + suffix_;
+        auto handle = reinterpret_cast<Handle>(dlsym(cpp_, ("rosidl_typesupport_cpp" + suffix).c_str()));
+        if (handle) return handle();
+        // Iron omits the C entry point from its generic C++ service dispatch library.
+        if (std::string(rmw_get_implementation_identifier()) != "rmw_fastrtps_cpp")
+            return load<rosidl_service_type_support_t>("service", "", true);
+        auto name = "lib" + package_ + "__rosidl_typesupport_fastrtps_cpp.so";
+        service_library_ = dlopen(name.c_str(), RTLD_NOW);
+        if (service_library_)
+            handle = reinterpret_cast<Handle>(dlsym(service_library_, ("rosidl_typesupport_fastrtps_cpp" + suffix).c_str()));
+        if (!handle) throw std::runtime_error("Missing Fast DDS service support for " + suffix_);
+        return handle();
     }
     template<class T>
     const T *load(const std::string &kind, const std::string &extension = "", bool intro = false)
@@ -47,7 +64,7 @@ public:
     }
 private:
     std::string package_, suffix_;
-    void *cpp_ = nullptr, *introspection_ = nullptr;
+    void *cpp_ = nullptr, *introspection_ = nullptr, *service_library_ = nullptr;
 };
 class Message {
 public:
