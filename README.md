@@ -6,30 +6,13 @@ The first milestone is a three-robot state exchange. Each robot should receive u
 
 Operate the first release only in a radio environment where all participating devices are trusted. ESP-NOW traffic is unencrypted, and the bridge accepts requests from discovered peers without authenticating their identity. See the [discovery trust model](docs/discovery.md#trust-model).
 
-## Current interface
+## Bridge implementations
 
-| ROS 2 topic | How an application uses it |
-| --- | --- |
-| `/communication/broadcast` | Publish a byte array for the local ESP32 to broadcast. |
-| `/communication/message` | Subscribe to byte arrays received through the local ESP32. |
+The [C++ driver](bridge_driver/README.md) bridges YAML-configured ROS 2 Topics, Services and Actions using runtime type support. The [UDP-NOW emulator](udp_now/README.md) provides the Spinel serial interface through a Linux PTY and carries the radio frames over UDP. It supports development and integration testing before ESP32 cross-testing. Action cancellation supports one goal UUID per request. See the [discovery and routing design](docs/discovery.md).
 
-Both topics use [common_interface/msg/ByteArray](common_interface/msg/ByteArray.msg). The ROS message holds up to 1,490 bytes. The usable wireless payload depends on the ESP-NOW version and packet overhead.
+The current [ESP32 firmware](firmware/README.md) and [Python driver](communication/README.md) use the legacy byte-array protocol. Applications publish to `/communication/broadcast` and receive on `/communication/message` using [ByteArray](common_interface/msg/ByteArray.msg). Connecting the C++ driver to real hardware requires the planned ESP-IDF Spinel adapter.
 
-The [Python driver](communication/communication/driver.py) handles serial framing on the host. The [ESP32 firmware](firmware/main/esp_comms.cpp) transfers data between USB and the radio. Applications decide how to interpret messages, which peers take part in a task, and what to do when updates stop.
-
-See the [discovery design draft](docs/discovery.md) for the planned subscription advertisements and unicast destination selection.
-
-The planned first release of Action bridging supports cancellation of a single goal by UUID. Cancel-all and time-based cancellation requests are unsupported. See the [Action cancellation limit](docs/discovery.md#cancellation-limit-in-the-first-release).
-
-The [C++ development driver](bridge_driver/README.md) and [UDP-NOW emulator](udp_now/README.md) exercise the planned Topic, Service and Action bridge without hardware. Both use the Spinel profile. The existing Python driver remains available for legacy firmware.
-
-## Development priorities
-
-- **Receive traffic from multiple peers.** The driver currently reads at most one frame per 100 ms timer callback. The first host-side test will simulate two peers sending at 10 Hz each and measure delivery, backlog, and latency.
-- **Recover from disconnects.** Exercise USB disconnects and restarts on three robots. Check that the other two continue exchanging data and that reconnecting does not replay stale messages.
-- **Expose a configurable ROS interface.** Planned work includes topic, type, and namespace configuration, plus per-sender diagnostics for received and missing updates.
-
-The required ROS 2 targets are Humble and Jazzy, with compatibility also targeted for Kilted and Lyrical. The current [CI workflow](.github/workflows/compile.yaml) builds firmware for ESP32-C3, S3, and C6. The ROS 2 test matrix and three-board validation are pending.
+Humble and Jazzy run in the [ROS CI matrix](.github/workflows/udp-now.yaml). Kilted and Lyrical are additional compatibility targets. The [firmware workflow](.github/workflows/compile.yaml) builds for ESP32-C3, S3 and C6.
 
 ## Getting started
 
@@ -40,21 +23,15 @@ git clone --depth 1 --branch develop https://github.com/MasakazuTobeta/ros2-espn
 cd ros2-espnow
 ```
 
-Run experiments in Docker by default. From the repository root, start a ROS 2 container with the source mounted read-only. This example uses Jazzy. Set `distro=humble` to repeat it on Humble.
+Run the hardware-free Topic, Service and Action integration test from the repository root. The test uses two Docker containers on an internal network with localhost-only ROS discovery in each container.
 
 ```bash
 distro=jazzy
-docker run --rm -it --network none -e ROS_LOCALHOST_ONLY=1 -v "$PWD:/src:ro" -w /tmp/ws "ros:${distro}-ros-base" bash
+docker build --build-arg ROS_DISTRO="$distro" -f bridge_driver/test/Dockerfile -t "udp-now-proxy:$distro" .
+bash bridge_driver/test/run-isolated.sh "udp-now-proxy:$distro"
 ```
 
-Inside the container, run the byte-array example, build the bridge packages, and inspect the message type. This check requires no ESP32 or serial device.
-
-```bash
-python3 /src/test_standalone_example.py
-colcon build --base-paths /src/common_interface /src/communication
-source install/setup.bash
-ros2 interface show common_interface/msg/ByteArray
-```
+Repeat with `distro=humble` for Humble. Keep machine-specific YAML, captures and test logs under the ignored `.runtime/` directory.
 
 See the [testing guide](TEST.md) for firmware builds and validation procedures, the [contributing guide](CONTRIBUTING.md) for design and implementation conventions, and the [project TODOs](TODO.md) for open development tasks.
 

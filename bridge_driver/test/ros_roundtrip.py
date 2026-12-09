@@ -42,11 +42,6 @@ def serve(node):
         action.destroy()
 
 
-def add(request, response):
-    response.sum = request.a + request.b
-    return response
-
-
 def execute(handle):
     values = [0, 1]
     for _ in range(handle.request.order):

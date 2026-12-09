@@ -8,10 +8,8 @@
 #include <freertos/task.h>
 #include <freertos/queue.h>
 #include <freertos/semphr.h> // Include FreeRTOS mutex header
-#include "esp_log.h"
-#include <iostream>
 #include <vector>
-#include <stdio.h>
+#include <cstdlib>
 #include "driver/usb_serial_jtag.h"
 
 #define MAC2STRING(mac) mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
@@ -23,7 +21,6 @@
     }
 #define BUF_SIZE (ESP_NOW_MAX_DATA_LEN_V2)
 #define TAG "ESP-COMM"
-using std::exception;
 
 // Data structure for ESP-NOW
 struct Message
@@ -112,7 +109,6 @@ public:
         }
         std::memcpy(message.data, data, len);
         message.len = len;
-        ESP_LOGI(TAG, "Data received from MAC: %02x:%02x:%02x:%02x:%02x:%02x", MAC2STRING(info->src_addr));
         if (xQueueSend(serialWriteQueue, &message, portMAX_DELAY) != pdPASS)
         {
             ESP_LOGE(TAG, "Failed to send data to UART queue");
@@ -134,35 +130,26 @@ public:
     // No logging inside this function!!!!
     void sendData(const uint8_t *peer_addr, Message message)
     {
-        if (message.len > ESP_NOW_MAX_DATA_LEN_V2)
+        if (message.len > ESP_NOW_MAX_DATA_LEN_V2) return;
+        while (true)
         {
-            // ESP_LOGE(TAG, "Data size exceeds ESP-NOW maximum limit");
+            xSemaphoreTake(dataSentMutex, portMAX_DELAY);
+            if (dataSent)
+            {
+                dataSent = false;
+                xSemaphoreGive(dataSentMutex);
+                break;
+            }
+            xSemaphoreGive(dataSentMutex);
+            vTaskDelay(pdMS_TO_TICKS(10)); // Wait for the previous message to be sent
         }
-        else
-        {
-            while (true)
-            {
-                xSemaphoreTake(dataSentMutex, portMAX_DELAY);
-                if (dataSent)
-                {
-                    dataSent = false;
-                    xSemaphoreGive(dataSentMutex);
-                    break;
-                }
-                xSemaphoreGive(dataSentMutex);
-                vTaskDelay(pdMS_TO_TICKS(10)); // Wait for the previous message to be sent
 
-                // ESP_LOGW(TAG, "Waiting for previous message to be sent");
-            }
-            
-            auto result = esp_now_send(peer_addr, message.data, message.len);
-            if (result != ESP_OK)
-            {
-                // ESP_LOGE(TAG, "Error sending data: %s", esp_err_to_name(result));
-                xSemaphoreTake(dataSentMutex, portMAX_DELAY);
-                dataSent = true; // Reset the flag if sending failed
-                xSemaphoreGive(dataSentMutex);
-            }
+        auto result = esp_now_send(peer_addr, message.data, message.len);
+        if (result != ESP_OK)
+        {
+            xSemaphoreTake(dataSentMutex, portMAX_DELAY);
+            dataSent = true; // Reset the flag if sending failed
+            xSemaphoreGive(dataSentMutex);
         }
     }
 
@@ -175,21 +162,20 @@ public:
     }
 };
 
-// The rest of the code remains unchanged
-
 class SerialHandler
 {
 private:
-    const uint8_t START_DELIMITER = 0x02;
-    const uint8_t END_DELIMITER = 0x03;
-    const uint8_t ESCAPE_CHAR = 0x1B;
+    bridge::Decoder decoder;
 
 public:
     SerialHandler()
     {
-        init();
-    }
+        usb_serial_jtag_driver_config_t usb_serial_jtag_config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+        usb_serial_jtag_config.tx_buffer_size = BUF_SIZE*2;
+        usb_serial_jtag_config.rx_buffer_size = BUF_SIZE*4;
 
+        ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_serial_jtag_config));
+    }
 
     int read(uint8_t *buffer, size_t buffer_size)
     {
@@ -211,30 +197,13 @@ public:
         return received;
     }
 
-    bridge::Decoder decoder;
-
     void write(uint8_t *serialMessage, size_t len)
     {
         auto combinedMessage = bridge::encode(serialMessage, len);
         // Write the combined message in one go
         usb_serial_jtag_write_bytes(combinedMessage.data(), combinedMessage.size(), pdMS_TO_TICKS(10));
         // This blocks if there are no listener on the serial
-        // usb_serial_jtag_wait_tx_done(portMAX_DELAY);
         usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
-
-    }
-
-    ~SerialHandler()
-    {
-    }
-
-    void init()
-    {
-        usb_serial_jtag_driver_config_t usb_serial_jtag_config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-        usb_serial_jtag_config.tx_buffer_size = BUF_SIZE*2;
-        usb_serial_jtag_config.rx_buffer_size = BUF_SIZE*4;
-
-        ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_serial_jtag_config));
     }
 };
 

@@ -17,11 +17,7 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 | `communication/` | ROS 2 communication driver and serial processing |
 | `common_interface/` | ROS 2 interfaces, including `ByteArray.msg` |
 | `firmware/` | ESP32 firmware; the current build source is `main/esp_comms.cpp` |
-| `planning/` | Multi-agent path planning and coordination |
-| `config/` | Per-agent ROS 2 parameters |
-| `experiments/` | Experimental code and data |
-| `_site/` | Web installer, diagrams, and firmware distribution manifests |
-| `.github/workflows/compile.yaml` | ESP-IDF builds and GitHub Pages deployment |
+| `.github/workflows/compile.yaml` | ESP-IDF builds and firmware artifacts |
 
 ## Working Practices
 
@@ -30,7 +26,7 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 - Read related READMEs, implementation, configuration, and tests before editing.
 - If documentation and implementation disagree, inspect the implementation and build configuration, and report the discrepancy.
 - Keep changes within the requested scope; avoid unrelated formatting or refactoring.
-- Avoid adding build artifacts, caches, or local environment settings to version control unintentionally.
+- Keep checkout-local data under the ignored repository-root `.runtime/` directory as described in CONTRIBUTING.md.
 - Inspect changes to tracked configuration files such as `firmware/sdkconfig` after builds.
 
 ## Hardware and External Operations

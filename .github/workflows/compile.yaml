@@ -1,4 +1,4 @@
-name: ESP-IDF CI/CD
+name: ESP-IDF builds
 
 on:
   push:
@@ -15,10 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
-  packages: read
-  pages: write
-  id-token: write
+  contents: read
 
 jobs:
   build:
@@ -61,36 +58,3 @@ jobs:
         with:
           name: firmware-${{ matrix.idf_target }}
           path: firmware-${{ matrix.idf_target }}/
-  deploy:
-    needs: build
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download firmware artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: combined-firmware/
-
-      - name: Copy HTML page
-        run: |
-          cp -r _site/* combined-firmware/
-
-      - name: Combine firmware artifacts into a single zip
-        run: |
-          zip -r combined-firmware.zip combined-firmware/
-
-      - name: Upload to GitHub Pages
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: combined-firmware/
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
-

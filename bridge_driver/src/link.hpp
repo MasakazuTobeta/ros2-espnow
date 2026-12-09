@@ -20,25 +20,13 @@ public:
     std::function<void(const Bytes &)> incoming;
     explicit Link(const std::string &path) : path_(path)
     {
-        fd_ = open(path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
-        if (fd_ < 0) throw std::runtime_error("Cannot open " + path);
-        termios settings{};
-        if (tcgetattr(fd_, &settings)) throw std::runtime_error("tcgetattr failed");
-        cfmakeraw(&settings);
-        if (tcsetattr(fd_, TCSANOW, &settings)) throw std::runtime_error("tcsetattr failed");
-        tcflush(fd_, TCIOFLUSH);
+        open_port();
     }
     ~Link() { close(fd_); }
     void reconnect()
     {
         close(fd_);
-        fd_ = open(path_.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
-        if (fd_ < 0) throw std::runtime_error("Serial reconnect failed");
-        termios settings{};
-        if (tcgetattr(fd_, &settings)) throw std::runtime_error("tcgetattr failed");
-        cfmakeraw(&settings);
-        if (tcsetattr(fd_, TCSANOW, &settings)) throw std::runtime_error("tcsetattr failed");
-        tcflush(fd_, TCIOFLUSH);
+        open_port();
         queue_.clear();
         output_.clear();
         waiting_ = false;
@@ -81,6 +69,22 @@ public:
     Bytes mac;
     std::function<void()> ready;
 private:
+    void open_port()
+    {
+        fd_ = open(path_.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+        if (fd_ < 0) throw std::runtime_error("Cannot open " + path_);
+        termios settings{};
+        if (tcgetattr(fd_, &settings) == 0) {
+            cfmakeraw(&settings);
+            if (tcsetattr(fd_, TCSANOW, &settings) == 0) {
+                tcflush(fd_, TCIOFLUSH);
+                return;
+            }
+        }
+        close(fd_);
+        fd_ = -1;
+        throw std::runtime_error("Cannot configure " + path_);
+    }
     struct Command { uint32_t code, property; Bytes value; Completion done; Bytes request_id; uint64_t expires; };
     Command active_{};
     void start()

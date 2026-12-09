@@ -4,6 +4,4 @@ The firmware forwards data between USB Serial/JTAG and ESP-NOW. The [CI workflow
 
 ## Build and flash
 
-Activate the ESP-IDF environment and work in `firmware/`. Identify the connected board's chip and serial port. Check that the configured target matches the chip. If it differs, run `idf.py set-target TARGET` with the actual chip target and review the resulting configuration changes. See the [firmware build instructions](../TEST.md#esp32-firmware).
-
-Run `idf.py build` first. When ready to write the board, replace `PORT` with its verified serial device and run `idf.py -p PORT flash monitor`. Press `Ctrl-]` to leave the monitor.
+Use the [firmware build instructions](../TEST.md#esp32-firmware) to select the target and build under `.runtime/`. Verify the connected chip and serial port before flashing. From the repository root, with `state` set to the verified target's build configuration directory, run `idf.py -C firmware -B "$state/build" -D SDKCONFIG="$state/sdkconfig" -p PORT flash monitor` with the actual port. Press `Ctrl-]` to leave the monitor.
