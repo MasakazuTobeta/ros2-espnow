@@ -23,6 +23,8 @@ git clone --depth 1 --branch develop https://github.com/MasakazuTobeta/ros2-espn
 cd ros2-espnow
 ```
 
+Run `pytest` from the repository root for the complete hardware-free matrix after the [one-time test setup](TEST.md#local-validation).
+
 Run the hardware-free Topic, Service and Action integration test from the repository root. The test uses two Docker containers on an internal network with localhost-only ROS discovery in each container.
 
 ```bash

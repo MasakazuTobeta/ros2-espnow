@@ -22,32 +22,25 @@ jobs:
     name: Build for ${{ matrix.idf_target }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    container:
-      image: espressif/idf:release-v5.4
     strategy:
+      fail-fast: false
       matrix:
         idf_target: [esp32c3, esp32s3, esp32c6] # Add more targets as needed
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Build project
-        shell: bash
-        run: |
-          cd firmware
-          . "$IDF_PATH/export.sh"
-          idf.py set-target ${{ matrix.idf_target }}
-          idf.py build
-      - name: Compress build artifacts
-        run: |
-          mkdir -p firmware-${{ matrix.idf_target }}
-          mv firmware/build/bootloader/bootloader.bin \
-             firmware/build/partition_table/partition-table.bin \
-             firmware/build/swarmtalk_firmware.bin \
-             firmware/build/flasher_args.json \
-             firmware-${{ matrix.idf_target }}/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      - name: Test firmware build
+        env:
+          FIRMWARE_ARTIFACT_DIR: ${{ runner.temp }}/firmware-${{ matrix.idf_target }}
+        run: pytest -v 'tests/test_local.py::test_firmware[${{ matrix.idf_target }}]'
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ matrix.idf_target }}
-          path: firmware-${{ matrix.idf_target }}/
+          path: ${{ runner.temp }}/firmware-${{ matrix.idf_target }}/
+          if-no-files-found: error
