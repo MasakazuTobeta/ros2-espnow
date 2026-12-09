@@ -37,6 +37,7 @@ def test_fragmented_escape_sequence():
     from communication.driver import add_escape_to_message
 
     class Input:
+
         def __init__(self):
             self.data = bytearray()
 

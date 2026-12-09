@@ -10,7 +10,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from std_msgs.msg import String
 from example_interfaces.srv import AddTwoInts
-from action_tutorials_interfaces.action import Fibonacci
+from example_interfaces.action import Fibonacci
 from action_msgs.srv import CancelGoal
 
 

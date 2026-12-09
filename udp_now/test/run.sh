@@ -8,8 +8,10 @@ mkdir -p /tmp/ws
 cd /tmp/ws
 colcon build --base-paths /src/common_interface /src/communication --packages-up-to communication
 source install/setup.bash
+ctest --test-dir /tmp/ws/build/common_interface --output-on-failure
+cd /src/communication
 export UDP_NOW_BINARY=/tmp/udp-build/udp-now
-python3 -m pytest -q -p no:cacheprovider \
+python3 -m pytest -q -o cache_dir=/tmp/pytest-cache \
     /src/udp_now/test/test_integration.py \
     /src/udp_now/test/test_spinel.py \
-    /src/communication/test/test_driver_port.py
+    /src/communication/test
