@@ -110,8 +110,13 @@ All use a 1 ms maximum wait per spin iteration. Multi-thread loops also call
 this temporary workaround applies only to the measurement utility. It does not
 patch the dependencies of other application nodes.
 Topic reception is independent of RPC worker scheduling.
-Warm-up records remain in raw files but are excluded from summaries. No received
-sample means no latency value; never interpret a missing sample as zero latency.
+Warm-up records remain in raw files but are excluded from summaries. Service
+requests use distinct IDs across direct/bridge routes and warm-up trials.
+Each retained response must have one matching server execution record. Missing
+records increase the missing count; extra executions increase the duplicate
+count. Either rejects the run. RTT still uses the client response timestamp.
+No received sample means no latency value; never interpret a missing sample as
+zero latency.
 Record the source commit, firmware build and container image ID with each run.
 An exit status of 2 reports missing/duplicate retained samples, failed
 retained trials or excessive direct-baseline latency; inspect `status.json`

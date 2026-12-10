@@ -108,3 +108,58 @@ def test_direct_only_needs_no_serial_devices(latency, monkeypatch, tmp_path):
     assert args.direct_only
     assert args.ports is None
     assert args.macs is None
+
+
+def test_service_request_ids_separate_routes_and_warmup(latency):
+    from types import SimpleNamespace
+    captured = []
+    def respond(request):
+        captured.append(request.a)
+        future = Future()
+        future.set_result(SimpleNamespace(sum=request.a + request.b))
+        return future
+    measurements = latency.Measurements(None, SimpleNamespace(warmup=2, timeout=1))
+    client = SimpleNamespace(call_async=respond)
+    for route in ('direct', 'bridge'):
+        for index in (-2, -1, 0):
+            measurements.service_trial(route, index, client)
+    direct = [r['id'] for r in measurements.records if r['route'] == 'direct']
+    bridge = [r['id'] for r in measurements.records if r['route'] == 'bridge']
+    assert set(direct).isdisjoint(bridge)
+    assert len(set(captured)) == 6
+    assert [r['id'] for r in measurements.records] == captured
+    assert [r['warmup'] for r in measurements.records] == [True, True, False] * 2
+
+
+@pytest.mark.parametrize('direct_count,bridge_count', [(1, 1), (1, 2), (2, 1), (1, 0)])
+def test_service_execution_counts_control_run_quality(latency, tmp_path, direct_count, bridge_count):
+    import json
+    from types import SimpleNamespace
+    server = latency.Server.__new__(latency.Server)
+    server.events = []
+    records = []
+    for route, request_id, count in (('direct', 10, direct_count), ('bridge', 11, bridge_count)):
+        for _ in range(count):
+            server.add(SimpleNamespace(a=request_id, b=1000), SimpleNamespace(sum=0))
+        records.append(dict(route=route, metric='service_rtt', index=0, warmup=False,
+                            start_ns=1000000, end_ns=4000000, id=request_id))
+    # A repeated warm-up execution must not contaminate retained results.
+    for _ in range(3):
+        server.add(SimpleNamespace(a=9, b=1000), SimpleNamespace(sum=0))
+    records.append(dict(route='bridge', metric='service_rtt', index=-1, warmup=True,
+                        start_ns=1000000, end_ns=4000000, id=9))
+    (tmp_path / 'server-events.json').write_text(json.dumps(server.events))
+    args = SimpleNamespace(output=tmp_path, max_direct_p95_ms=10)
+    measurements = SimpleNamespace(records=records, feedback=[], errors=[])
+    assert latency.summarize(args, measurements) == (direct_count == bridge_count == 1)
+    result = json.loads((tmp_path / 'summary.json').read_text())
+    status = json.loads((tmp_path / 'status.json').read_text())
+    assert result['direct/service_rtt']['duplicates'] == max(0, direct_count - 1)
+    assert result['bridge/service_rtt']['duplicates'] == max(0, bridge_count - 1)
+    assert status['duplicates'] == max(0, direct_count - 1) + max(0, bridge_count - 1)
+    assert status['missing'] == int(bridge_count == 0)
+    assert result['direct/service_rtt']['median_ms'] == 3
+    if bridge_count:
+        assert result['bridge/service_rtt']['median_ms'] == 3
+    else:
+        assert 'median_ms' not in result['bridge/service_rtt']

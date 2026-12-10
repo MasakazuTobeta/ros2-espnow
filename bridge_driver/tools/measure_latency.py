@@ -257,11 +257,12 @@ class Measurements:
             print('FAILED TRIAL', self.errors[-1], flush=True)
 
     def service_trial(self, route, index, client):
-        request = AddTwoInts.Request(a=index, b=1000)
+        request_id = 2 * (index + self.args.warmup) + int(route == 'bridge')
+        request = AddTwoInts.Request(a=request_id, b=1000)
         start = clock()
         end, reply = await_future(client.call_async(request), self.args.timeout)
-        assert reply.sum == index + 1000
-        self.record(route, 'service_rtt', start, end, index)
+        assert reply.sum == request.a + request.b
+        self.record(route, 'service_rtt', start, end, index, id=request_id)
 
     def on_feedback(self, message):
         self.feedback.append({'id': bytes(message.goal_id.uuid).hex(), 'ns': clock()})
@@ -419,11 +420,20 @@ def add_record(rows, record, events, feedback):
     if metric == 'topic':
         add_value(rows, key, record['start_ns'], events.get(('topic', record['id']), []))
         return
+    if metric == 'service_rtt':
+        add_service_record(rows, key, record, events)
+        return
     if metric in ('goal_accept', 'action_total'):
         key += '_cancel' if record['cancel'] else '_normal'
     add_value(rows, key, record['start_ns'], [record['end_ns']])
     if metric == 'action_total':
         add_action_details(rows, record, events, feedback)
+
+
+def add_service_record(rows, key, record, events):
+    executions = len(events.get(('service', record['id']), []))
+    add_value(rows, key, record['start_ns'], [record['end_ns']] if executions else [])
+    rows[key]['duplicates'] += max(0, executions - 1)
 
 
 def add_action_details(rows, record, events, feedback):
