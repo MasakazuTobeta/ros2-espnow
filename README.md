@@ -28,7 +28,9 @@ cd ros2-espnow
 
 After the [one-time test setup](TEST.md#local-validation), run `pytest` from the
 repository root. The hardware-free matrix covers ROS 2 Humble, Iron, Jazzy,
-Kilted and Lyrical, plus firmware builds for ESP32-C3, S3 and C6.
+Kilted and Lyrical, plus firmware builds for ESP32-C3, S3 and C6. Idle matching
+ESP32 devices can also be tested automatically; read the
+[hardware test consent notice](TEST.md#automatic-hardware-tests-and-consent) first.
 
 Keep machine-specific YAML, captures and test logs under the ignored `.runtime/` directory.
 

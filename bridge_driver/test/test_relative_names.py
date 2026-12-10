@@ -45,10 +45,14 @@ def test_namespaced_topic_and_service(tmp_path):
         future = client.call_async(AddTwoInts.Request(a=5, b=7))
         wait(node, future.done)
         assert future.result().sum == 12
+        for _ in range(20):
+            publisher.publish(String(data='x' * 2000))
+            time.sleep(0.02)
         end = time.monotonic() + 1
         while time.monotonic() < end:
             rclpy.spin_once(node, timeout_sec=0.01)
         assert samples == ['relative-wire-once']
+        assert (tmp_path / 'driver0.log').read_text().count('Oversized frame') == 1
         for namespace in ('relative_left', 'relative_right'):
             status = node.create_client(Trigger, '/' + namespace + '/espnow_driver/get_connection_state')
             wait(node, status.service_is_ready)

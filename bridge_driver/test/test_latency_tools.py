@@ -163,3 +163,19 @@ def test_service_execution_counts_control_run_quality(latency, tmp_path, direct_
         assert result['bridge/service_rtt']['median_ms'] == 3
     else:
         assert 'median_ms' not in result['bridge/service_rtt']
+
+
+@pytest.mark.parametrize('topic_only,expected', [
+    (True, ['topics']),
+    (False, ['topics', 'services', 'actions']),
+])
+def test_selected_workloads(latency, topic_only, expected):
+    from types import SimpleNamespace
+    measurements = latency.Measurements.__new__(latency.Measurements)
+    measurements.args = SimpleNamespace(topic_only=topic_only)
+    calls = []
+    for name in ('topics', 'services', 'actions'):
+        setattr(measurements, name,
+                lambda route, base, name=name: calls.append((name, route, base)))
+    measurements.run('bridge', '/test/a')
+    assert calls == [(name, 'bridge', '/test/a') for name in expected]

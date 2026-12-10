@@ -39,6 +39,21 @@ The driver derives scope and radio channel from the effective ROS domain, config
 | `result_retention_sec` | 60 s | Retain a confirmed Action result. |
 | `goal_recovery_sec` | 10 s | Allow time for a goal's peer to return. |
 
+USB receive readiness and partial-write readiness wake the SingleThreadedExecutor
+through a Waitable. Topic callbacks attempt nonblocking writes immediately.
+The observer thread handles readiness only. The executor owns all protocol state.
+Timeout/reconnection checks use `maintenance_interval_us` (default 1000, or 1 ms).
+Set a positive integer at startup or with `ros2 param set`. Committed changes
+reset the timer. ROS graph/RPC maintenance runs at most once per 10 ms.
+The 256-command send queue emits WARN at 80% occupancy, rearms at 50%,
+and drops new submissions with ERROR when full. Repeated discard, capacity,
+radio-submission and timeout errors use a five-second steady-clock throttle
+per log site, independently of ROS simulation time.
+
+```bash
+ros2 param set /espnow_driver maintenance_interval_us 1000
+```
+
 The `protocol_namespace` parameter defaults to `ros2-espnow` and contributes to the radio scope.
 
 USB failures clear pending exchanges and unfinished goals. Reconnection attempts reuse the configured serial path and reinstall the current configuration. A persistent PTY symlink or stable hardware path is required if the OS renumbers the device.
@@ -107,7 +122,7 @@ value is `true` for confirmed ROM mode, `false` for a connected application and 
 external BOOT/RESET operation. Transport errors invalidate the running state.
 MAC and protocol/limit information come from the last valid Spinel identity.
 `info_cached` marks information retained while disconnected or in BOOT mode.
-Before the first identity, MAC is empty and numeric information is zero. The
+Before the first identity, MAC is empty and firmware-derived numeric fields are zero. The
 status query reads local state without resetting the device.
 
 Validate native USB switching on real hardware. Hardware-free tests cover
@@ -123,6 +138,11 @@ ros2 service call /espnow_driver/get_connection_state std_srvs/srv/Trigger '{}'
 ros2 service call /espnow_driver/set_bootloader std_srvs/srv/SetBool '{data: true}'
 ros2 service call /espnow_driver/set_bootloader std_srvs/srv/SetBool '{data: false}'
 ```
+
+Host queue diagnostics are also included as `tx_queue_depth`,
+`tx_queue_capacity`, `tx_inflight` and `tx_topic_messages`. Queue depth excludes
+the active USB transaction. The message counter counts Topic callbacks received
+from ROS since driver startup. These fields are read from host memory.
 
 The node also starts when the configured device is absent, so its status service
 remains available during reconnection. A Jazzy hardware test on XIAO ESP32-C6 completed two service-driven BOOT/run

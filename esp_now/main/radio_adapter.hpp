@@ -1,6 +1,7 @@
 #pragma once
 #include "../common/network_core.hpp"
 #include "status_led.hpp"
+#include "bridge_events.hpp"
 #include "driver/gpio.h"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -85,6 +86,14 @@ public:
                          bridge::Bytes(packet.data, packet.data + packet.size), packet.rssi);
         core.receive_drops(drops_.exchange(0));
     }
+    bool has_events() const
+    {
+        return uxQueueMessagesWaiting(input_) || uxQueueMessagesWaiting(completion_);
+    }
+    uint64_t next_deadline() const
+    {
+        return active_ ? uint64_t((sent_at_ + 999) / 1000) + 1000 : UINT64_MAX;
+    }
 private:
     struct Packet { uint8_t mac[6]; uint16_t size; int8_t rssi; uint8_t data[1470]; };
     static void antenna()
@@ -99,19 +108,21 @@ private:
     static void received(const esp_now_recv_info_t *info, const uint8_t *data, int size)
     {
         status_led_toggle();
-        if (size < 0 || size > 1470) { ++drops_; return; }
+        if (size < 0 || size > 1470) { ++drops_; bridge_wake(); return; }
         Packet packet;
         std::memcpy(packet.mac, info->src_addr, 6);
         std::memcpy(packet.data, data, size);
         packet.size = size;
         packet.rssi = info->rx_ctrl->rssi;
         if (xQueueSend(input_, &packet, 0) != pdTRUE) ++drops_;
+        bridge_wake();
     }
     static void sent(const uint8_t *, esp_now_send_status_t status)
     {
         status_led_toggle();
         bool success = status == ESP_NOW_SEND_SUCCESS;
         if (xQueueSend(completion_, &success, 0) != pdTRUE) lost_completion_.store(true);
+        bridge_wake();
     }
     inline static QueueHandle_t input_ = nullptr, completion_ = nullptr;
     inline static std::atomic<uint32_t> drops_{0};

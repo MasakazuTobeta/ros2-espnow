@@ -125,10 +125,22 @@ public:
         }
     }
 
-    void tick(uint64_t now)
+    void update_time(uint64_t now)
     {
         now_ = now;
         expire_duplicates();
+    }
+    uint64_t next_deadline() const
+    {
+        if (!radio_inflight_ && queue_size()) return now_;
+        uint64_t due = enabled_ ? next_advertisement_ : UINT64_MAX;
+        for (const auto &entry : pending_) due = std::min(due, entry.second.due);
+        for (const auto &entry : duplicates_) due = std::min(due, entry.second);
+        return due;
+    }
+    void tick(uint64_t now)
+    {
+        update_time(now);
         if (enabled_ && now >= next_advertisement_) {
             next_advertisement_ = now + 1000;
             advertise();

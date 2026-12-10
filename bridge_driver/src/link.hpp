@@ -1,5 +1,6 @@
 #pragma once
 #include "../../esp_now/common/network_core.hpp"
+#include <cerrno>
 #include <fcntl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -18,19 +19,24 @@ inline uint64_t milliseconds()
 class Link {
 public:
     std::function<void(const Bytes &)> incoming;
+    std::function<void(int)> watch;
+    std::function<void(bool)> blocked;
+    std::function<void(size_t, size_t)> pressure;
+    static constexpr size_t queue_capacity = 256;
+    int descriptor() const { return fd_; }
     explicit Link(const std::string &path) : path_(path)
     {
         try { open_port(); }
         catch (const std::runtime_error &) { /* Keep the node available for status/recovery. */ }
     }
     bool is_open() const { return fd_ >= 0; }
-    ~Link() { close(fd_); }
+    ~Link() { close_port(); }
     const std::string &path() const { return path_; }
     void suspend()
     {
-        close(fd_);
-        fd_ = -1;
+        close_port();
         queue_.clear();
+        pressure_high_ = false;
         output_.clear();
         waiting_ = false;
         mac.clear();
@@ -38,22 +44,27 @@ public:
     }
     void reconnect()
     {
-        close(fd_);
+        close_port();
         open_port();
         queue_.clear();
+        pressure_high_ = false;
         output_.clear();
         waiting_ = false;
         mac.clear();
         decoder_ = bridge::HdlcDecoder();
         command(2, bridge::info_property);
     }
-    bool full() const { return queue_.size() >= 256; }
+    size_t queued_commands() const { return queue_.size(); }
+    bool in_flight() const { return waiting_; }
+    bool full() const { return queue_.size() >= queue_capacity; }
     using Completion = std::function<void(unsigned)>;
     void command(uint32_t command, uint32_t property, Bytes value = {}, Completion done = {},
                  Bytes request_id = {}, uint64_t expires = 0)
     {
         if (full()) throw std::runtime_error("USB command queue full");
         queue_.push_back({command, property, std::move(value), std::move(done), std::move(request_id), expires});
+        check_pressure();
+        if (is_open()) pump_output();
     }
     bool cancel_unsent(const Bytes &id)
     {
@@ -61,11 +72,14 @@ public:
             [&](const auto &command) { return command.request_id == id; });
         if (queued != queue_.end()) {
             queue_.erase(queued);
+            check_pressure();
             return true;
         }
         if (!waiting_ || active_.request_id != id || started_) return false;
         output_.clear();
         waiting_ = false;
+        if (blocked) blocked(false);
+        pump_output();
         return true;
     }
     void tick()
@@ -74,15 +88,42 @@ public:
         uint8_t buffer[4096];
         auto count = read(fd_, buffer, sizeof(buffer));
         if (count == 0) throw std::runtime_error("Serial disconnected");
+        if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            throw std::runtime_error("Serial read failed");
         for (ssize_t i = 0; i < count; ++i)
             decoder_.accept(buffer[i], [this](const auto &message) { receive(message); });
-        if (waiting_ && milliseconds() > deadline_) throw std::runtime_error("USB timeout");
-        if (!waiting_ && output_.empty() && !queue_.empty()) start();
+        if (expired()) throw std::runtime_error("USB timeout");
+        pump_output();
+    }
+    void check_timeout()
+    {
+        if (expired()) tick();
     }
     Bytes mac;
     uint16_t profile_version = 0, radio_payload_limit = 0, peer_limit = 0;
     std::function<void()> ready;
 private:
+    void check_pressure()
+    {
+        if (queue_.size() <= queue_capacity / 2) pressure_high_ = false;
+        if (queue_.size() * 5 < queue_capacity * 4 || pressure_high_) return;
+        pressure_high_ = true;
+        if (pressure) pressure(queue_.size(), queue_capacity);
+    }
+    bool expired() const { return waiting_ && milliseconds() > deadline_; }
+    void pump_output()
+    {
+        if (!waiting_ && output_.empty() && !queue_.empty()) {
+            start();
+        }
+        flush();
+    }
+    void close_port()
+    {
+        if (watch) watch(-1);
+        close(fd_);
+        fd_ = -1;
+    }
     void open_port()
     {
         fd_ = open(path_.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
@@ -92,6 +133,7 @@ private:
             cfmakeraw(&settings);
             if (tcsetattr(fd_, TCSANOW, &settings) == 0) {
                 tcflush(fd_, TCIOFLUSH);
+                if (watch) watch(fd_);
                 return;
             }
         }
@@ -106,6 +148,7 @@ private:
         active_ = std::move(queue_.front());
         const auto &command = active_;
         queue_.pop_front();
+        check_pressure();
         tid_ = tid_ % 15 + 1;
         Bytes message{uint8_t(0x80 | tid_)};
         bridge::packed(message, command.code);
@@ -125,6 +168,7 @@ private:
             started_ = true;
             output_.erase(output_.begin(), output_.begin() + count);
         }
+        if (blocked) blocked(!output_.empty());
     }
     void receive(const Bytes &message)
     {
@@ -183,6 +227,7 @@ private:
     std::deque<Command> queue_;
     Bytes output_;
     uint8_t tid_ = 0;
+    bool pressure_high_ = false;
     bool started_ = false;
     bool waiting_ = false;
     uint64_t deadline_ = 0;

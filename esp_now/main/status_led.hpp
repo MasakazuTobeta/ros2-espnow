@@ -34,3 +34,12 @@ inline void status_led_update(uint64_t now_ms)
     (void)now_ms;
 #endif
 }
+
+inline uint64_t status_led_deadline()
+{
+#if CONFIG_BRIDGE_XIAO_C6_LED
+    return status_led_state.next_deadline();
+#else
+    return UINT64_MAX;
+#endif
+}

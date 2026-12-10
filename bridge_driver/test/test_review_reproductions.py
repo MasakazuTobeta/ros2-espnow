@@ -121,7 +121,11 @@ def test_expired_request_is_removed_from_usb_queue(setup):
     tid, _, first = device.outgoing(0x301, acknowledge=False)
     assert deserialize_message(first[16:], AddTwoInts.Request).a == 1
     client.call_async(AddTwoInts.Request(a=2))
-    until(lambda: log.read_text().count('Call to /sum expired') == 2, timeout=1.5)
+    until(lambda: 'Call to /sum expired' in log.read_text(), timeout=1.5)
+    # Allow the queued request's deadline to pass too. Repeated expiry logs
+    # share the production throttle, so verify cancellation through the wire.
+    time.sleep(0.25)
+    assert log.read_text().count('Call to /sum expired') == 1
     device.reply(tid, 6, 0, bytes([0]))
     fresh = client.call_async(AddTwoInts.Request(a=3))
     _, dest, payload = device.outgoing(0x301)
@@ -230,7 +234,11 @@ def test_only_unsent_goal_reservation_is_released(setup):
     tid, _, payload = device.outgoing(0x401, acknowledge=False)
     assert deserialize_message(payload[16:], SEND.Request).goal_id == first.goal_id
     client.call_async(second)
-    until(lambda: log.read_text().count('Call to /fib/_action/send_goal expired') == 2, timeout=1.5)
+    until(lambda: 'Call to /fib/_action/send_goal expired' in log.read_text(), timeout=1.5)
+    # Allow the queued request's deadline to pass too. Repeated expiry logs
+    # share the production throttle, so verify cancellation through the wire.
+    time.sleep(0.3)
+    assert log.read_text().count('Call to /fib/_action/send_goal expired') == 1
     device.reply(tid, 6, 0, bytes([0]))
     duplicate = client.call_async(first)
     until(duplicate.done, node)

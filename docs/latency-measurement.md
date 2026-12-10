@@ -74,6 +74,7 @@ run if any direct overhead metric has p95 above **10 ms** (exit status 2).
 Use `--max-direct-p95-ms` to set an explicit site-specific quality limit; a
 rejected run retains raw evidence but should not be reported as bridge overhead.
 
+Use `--topic-only` to measure Topic delivery without Service or Action trials.
 Options include `--topic-samples`, `--service-samples`, `--action-samples`,
 `--warmup`, `--topic-interval`, `--topic-bytes` (32..1000), `--timeout`, `--domain`
 and `--action-result-retention`. Use `--help` for all options. Topic payloads are
@@ -128,3 +129,6 @@ starve Python executor workers. The measurement utility uses dedicated Topic
 reception and cooperative RPC scheduling as a local workaround; the p95 gate
 checks measurement quality. The existing middleware fix is
 [rmw_fastrtps#972](https://github.com/ros2/rmw_fastrtps/pull/972).
+
+See the [Topic latency evaluation](topic-latency.md) for scheduling changes and
+measured latency/CPU tradeoffs on two XIAO ESP32-C6 boards.

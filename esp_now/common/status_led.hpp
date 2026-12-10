@@ -10,6 +10,7 @@ public:
         last_heartbeat_ = now_ms;
         return true;
     }
+    uint64_t next_deadline() const { return last_heartbeat_ + 500; }
     bool toggle()
     {
         on_ = !on_;

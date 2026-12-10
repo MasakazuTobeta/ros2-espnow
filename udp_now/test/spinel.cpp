@@ -111,11 +111,64 @@ void hardware_control_failure()
     require(bridge::Bytes(response.end()-4, response.end()) == bridge::Bytes({0,1,0,0}));
 }
 
+void idle_deadlines()
+{
+    bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2};
+    unsigned sends = 0;
+    bridge::NetworkCore core(local, [&](const auto &, const auto &) { ++sends; return true; },
+        [](const auto &) { return true; }, true);
+    require(core.next_deadline() == UINT64_MAX);
+    core.update_time(5000);
+    core.usb(command(3, bridge::advertise_property, {1,1,0,0}));
+    require(core.next_deadline() == 5000);
+    core.tick(5000);
+    require(sends == 1 && core.next_deadline() == 6000);
+    core.tick(5999);
+    require(sends == 1);
+    core.radio_complete(true);
+    core.tick(6000);
+    require(sends == 2);
+    core.radio_complete(true);
+    core.usb(command(3, bridge::advertise_property, {0,1,0,0}));
+    require(core.next_deadline() == UINT64_MAX);
+    core.update_time(9000);
+    core.receive(peer, bridge::radio_frame(0, 0x301, peer, bridge::Bytes(16)));
+    require(core.next_deadline() == 9000);
+    core.tick(9000);
+    require(core.next_deadline() == 11000);
+    core.radio_complete(true);
+    core.update_time(11000);
+    require(core.next_deadline() == UINT64_MAX);
+}
+
+void retry_deadline_after_idle()
+{
+    bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2};
+    unsigned sends = 0;
+    bridge::NetworkCore core(local, [&](const auto &, const auto &) { ++sends; return true; },
+        [](const auto &) { return true; });
+    core.usb(command(4, bridge::peers_property, peer));
+    core.update_time(9000);
+    auto wire = bridge::radio_frame(0, 0x301, local, bridge::Bytes(16));
+    auto value = peer;
+    bridge::number(value, wire.size(), 2);
+    value.insert(value.end(), wire.begin(), wire.end());
+    core.usb(command(3, bridge::stream_property, value));
+    core.tick(9000);
+    require(sends == 1 && core.next_deadline() == 9100);
+    core.tick(9099);
+    require(sends == 1);
+    core.tick(9100);
+    require(sends == 2 && core.next_deadline() == 9200);
+}
+
 void activity_led()
 {
     bridge::StatusLed led;
+    require(led.next_deadline() == 500);
     require(!led.heartbeat_due(0) && !led.heartbeat_due(499));
     require(led.heartbeat_due(500));
+    require(led.next_deadline() == 1000);
     require(!led.toggle());
     require(led.toggle());
     require(!led.toggle());
@@ -126,6 +179,8 @@ void activity_led()
 
 int main()
 {
+    idle_deadlines();
+    retry_deadline_after_idle();
     activity_led();
     asynchronous_completion();
     hardware_control_failure();
