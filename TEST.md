@@ -2,11 +2,15 @@
 
 ## Experiment Environment
 
-Use Docker by default for experiments. Start with the [container example](README.md#getting-started). Store local test evidence under `.runtime/`. Record the source commit, container image (tag and digest when available), ROS distribution, and command with each result. For hardware experiments, also record the board and firmware, and map the serial device used by the experiment. Simulated serial tests require no USB device mapping.
+Use Docker by default for experiments. Start with the [container example](docs/driver.md#isolated-integration-test). Store local test evidence under `.runtime/`. Record the source commit, container image (tag and digest when available), ROS distribution, and command with each result. For hardware experiments, also record the board and firmware, and map the serial device used by the experiment. Simulated serial tests require no USB device mapping.
 
 ## Network isolation and forwarding loops
 
-Run ROS 2 tests with localhost-only discovery by default. Set `ROS_LOCALHOST_ONLY=1` before starting any ROS process, including CLI tools. For DDS on Jazzy and later, the equivalent discovery setting is `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST` with `ROS_STATIC_PEERS` unset. In Docker, run local test nodes in the same container with `--network none`.
+Run ROS 2 tests with localhost-only discovery, including CLI tools. On Humble,
+set `ROS_LOCALHOST_ONLY=1`. On Iron and later, unset `ROS_LOCALHOST_ONLY` and set
+`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`. Unset `ROS_STATIC_PEERS` for these
+DDS-based tests. The proxy test image applies this policy in its entrypoint.
+In Docker, run local test nodes in the same container with `--network none`.
 
 If a test requires discovery across containers or hosts, enable it only on an isolated test network. For containers, use a dedicated Docker internal network with only the test participants attached. For multiple hosts, use a dedicated network with no route to the shared LAN. A separate ROS domain ID alone does not isolate the network.
 
@@ -27,7 +31,7 @@ A missed delivery, duplicate delivery, or extra transmission fails the test.
 - Add or update unit tests for changed behavior. For a bug fix, include a regression test that fails on the original implementation. Use simulated serial input for host tests so they can run in CI without hardware.
 - Run builds and unit tests in pull request CI. Report a separate result for each target distribution: Humble, Iron, Jazzy, Kilted and Lyrical.
 
-PRs targeting `develop`, `main` or `master` run the [ESP-IDF build matrix](.github/workflows/compile.yaml) for ESP32-C3, S3 and C6 and the [UDP-NOW integration suite](.github/workflows/udp-now.yaml) for all five target distributions. GitHub Actions selects the same root pytest cases by distribution and chip, and runs the complexity case once. Each firmware job uploads the binaries and flash arguments produced by its test. The driver tests exercise reconnection and configuration replay using a replacement PTY. Record locally executed checks and outstanding coverage in the PR.
+PRs targeting `develop`, `main` or `master` run the [ESP-IDF build matrix](.github/workflows/compile.yaml) for ESP32-C3, S3 and C6 and the [UDP-NOW integration suite](.github/workflows/udp-now.yaml) for all five target distributions. GitHub Actions selects the same root pytest cases by distribution and chip, and runs the complexity case once. Each firmware job builds both the legacy firmware and the native Spinel radio profile. It uploads the legacy binaries and flash arguments produced by its test. The driver tests exercise reconnection and configuration replay using a replacement PTY. Record locally executed checks and outstanding coverage in the PR.
 
 Where relevant, validate empty payloads, boundary sizes, delimiter and escape bytes, fragmented reads, and malformed frames.
 
@@ -54,10 +58,53 @@ Run the [UDP-NOW transport suite](udp_now/README.md) and the [isolated ROS proxy
 Activate ESP-IDF and run from the repository root. The tracked configuration targets ESP32-S3. Keep the local configuration and build output together under `.runtime/`.
 
 ```bash
-state="$PWD/.runtime/firmware/esp32s3"
+state="$PWD/.runtime/esp_now/esp32s3"
 mkdir -p "$state"
-test -f "$state/sdkconfig" || cp firmware/sdkconfig "$state/sdkconfig"
-idf.py -C firmware -B "$state/build" -D SDKCONFIG="$state/sdkconfig" build
+test -f "$state/sdkconfig" || cp esp_now/sdkconfig "$state/sdkconfig"
+idf.py -C esp_now -B "$state/build" -D SDKCONFIG="$state/sdkconfig" build
 ```
 
 For another chip, select a separate target directory and run `set-target` for the verified target using the same project, build and configuration options before building. The firmware CI uses ESP-IDF `release-v5.4` and targets ESP32-C3, S3 and C6.
+
+### Hardware validation
+
+Basic native ESP-NOW operation was verified on 2026-12-10 with up to four XIAO
+ESP32-C6 boards, identical Spinel/XIAO/native-radio firmware and the Jazzy C++
+driver. Drivers used separate namespaces and identical relative YAML names,
+with localhost-only DDS in Docker `--network none`.
+
+| Check | Observed result |
+| --- | --- |
+| Discovery | Each expected peer supplied four advertisements in a 4.2-second window. |
+| Domain separation | Domains 0 and 11 were isolated on channel 1; domain 1 used channel 2. Peer tables matched each group. |
+| Topic forwarding | One tagged publish per board; exactly one delivery per same-domain endpoint, none across domains, no repeated forwarding over at least 2.2 seconds per tag. |
+| Service | Matching responses with exactly one server execution per call. |
+| Action | Goal acceptance, Feedback, Result and single-goal cancellation. |
+| Peer unavailable | With one board in BOOT mode, the other three continued Topic delivery; delivery resumed after returning it to RUN. |
+| USB management | ROS-service-driven BOOT/RUN transitions, mode/MAC queries and configuration replay. |
+
+These are short functional checks. Two exploratory best-effort Topic samples
+were missed; sustained reliability, saturation, range and interference remain
+unmeasured. Original flash backups and exact commands, images, firmware hashes,
+device maps and logs stay under the ignored `.runtime/` directory. Test nodes
+were stopped, advertising disabled and peers purged after each run.
+
+Core2 V1.1 and XIAO C6 also passed the opt-in radio-disabled Spinel harness
+checks. See [firmware bring-up](docs/firmware-bringup.md) for profiles, native
+radio settings and USB recovery. Hardware tests require an explicitly verified
+serial device and are separate from the default hardware-free suite.
+
+### USB service and measurement tests
+
+The isolated proxy suite covers absent devices, asynchronous mode switches,
+concurrent requests, traffic suspension, tool failures/timeouts and acknowledged
+configuration replay using a scripted esptool and PTY on every target ROS
+distribution. Real USB reset behavior is separately hardware-validated on C6.
+
+The opt-in [latency tool](docs/latency-measurement.md) compares direct ROS with
+the entire bridge using one host clock. It records raw events, losses,
+duplicates, medians, p95 and maximum values. Run `--direct-only` first and inspect
+`status.json`; the default direct-overhead p95 quality limit is 10 ms. Tests for
+aggregation, callback timestamps, missing samples, quality rejection and cleanup
+framing run in the normal proxy suite. Full DDS investigation data stays in
+`.runtime/`; no upstream ROS patch or investigation overlay is shipped here.

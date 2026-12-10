@@ -1,4 +1,4 @@
-#include "../../firmware/common/serial_frame.hpp"
+#include "../../esp_now/common/serial_frame.hpp"
 #include <stdexcept>
 int main()
 {

@@ -1,6 +1,6 @@
 # Spinel profile for USB
 
-First-release design for a Linux host and an ESP32 network coprocessor. Both endpoints would require new firmware/driver protocol support. The host owns ROS discovery policy and routes. The ESP32 owns its radio peer table and transfers complete ESP-NOW datagrams.
+First-release design for a Linux host and an ESP32 network coprocessor. The C++ driver, UDP-NOW and opt-in ESP32 Spinel application implement a development subset; see the [driver status](driver.md#remaining-work). The host owns ROS discovery policy and routes. The ESP32 owns its radio peer table and transfers complete ESP-NOW datagrams.
 
 ## Frames and transactions
 

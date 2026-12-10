@@ -230,3 +230,23 @@ def test_invalid_configuration_is_atomic():
         assert a.command(2, 2000002)[2] == old
         assert a.command(3, 2000002, bytes([1, 3, 123, 0, 9]) + bytes(8))[2] == b'\x03'
         assert a.command(2, 2000002)[2] == old
+
+
+def test_reply_routes_before_sender_advertisement():
+    """Learn the return endpoint from a request even before its sender advertises."""
+    with hosts() as pair:
+        a, b = pair
+        mac_a, mac_b = bytes.fromhex('020000000001'), bytes.fromhex('020000000002')
+        for host, peer in ((a, mac_b), (b, mac_a)):
+            host.command(3, 2000002, struct.pack('<BBH', 0, 3, 123))
+            host.command(4, 2000001, peer)
+        advertisement = radio(0x101, mac_b, b'{"topics":[],"services":[],"actions":[]}')
+        assert b.send(bytes([255]) * 6, advertisement) == (6, 0, b'\x00')
+        assert a.radio_event(0x101) == advertisement
+        request_id = b'route001'
+        request = radio(0x301, mac_a, request_id + bytes(8))
+        assert a.send(mac_b, request) == (6, 0, b'\x00')
+        assert b.radio_event(0x301) == request
+        reply = radio(0x302, mac_b, request_id + b'result')
+        assert b.send(mac_a, reply) == (6, 0, b'\x00')
+        assert a.radio_event(0x302) == reply

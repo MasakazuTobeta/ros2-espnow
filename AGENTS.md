@@ -16,7 +16,7 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 | `udp_now/` | Linux PTY/UDP emulator and transport tests |
 | `communication/` | ROS 2 communication driver and serial processing |
 | `common_interface/` | ROS 2 interfaces, including `ByteArray.msg` |
-| `firmware/` | ESP32 firmware; the current build source is `main/esp_comms.cpp` |
+| `esp_now/` | ESP32 firmware; the current build source is `main/esp_comms.cpp` |
 | `.github/workflows/compile.yaml` | ESP-IDF builds and firmware artifacts |
 
 ## Working Practices
@@ -27,7 +27,7 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 - If documentation and implementation disagree, inspect the implementation and build configuration, and report the discrepancy.
 - Keep changes within the requested scope; avoid unrelated formatting or refactoring.
 - Keep checkout-local data under the ignored repository-root `.runtime/` directory as described in CONTRIBUTING.md.
-- Inspect changes to tracked configuration files such as `firmware/sdkconfig` after builds.
+- Inspect changes to tracked configuration files such as `esp_now/sdkconfig` after builds.
 
 ## Hardware and External Operations
 

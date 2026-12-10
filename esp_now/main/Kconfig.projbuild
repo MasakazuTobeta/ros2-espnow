@@ -1,0 +1,20 @@
+menu "ROS 2 ESP-NOW bridge"
+config BRIDGE_SPINEL
+    bool "Use the shared Spinel protocol"
+    default n
+config BRIDGE_ESP_NOW
+    bool "Enable native ESP-NOW radio in the Spinel application"
+    depends on BRIDGE_SPINEL
+    default n
+config BRIDGE_XIAO_C6
+    bool "Use XIAO ESP32-C6 board wiring"
+    depends on BRIDGE_SPINEL && IDF_TARGET_ESP32C6
+    default n
+config BRIDGE_XIAO_C6_LED
+    bool "Show application heartbeat on the XIAO ESP32-C6 user LED"
+    depends on BRIDGE_SPINEL && IDF_TARGET_ESP32C6
+    default n
+    help
+        Drive the active-low user LED on GPIO15. Enable only for XIAO
+        ESP32-C6 boards. The LED blinks while the application loop runs.
+endmenu

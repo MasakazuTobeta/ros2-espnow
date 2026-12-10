@@ -1,5 +1,5 @@
-#include "../firmware/common/serial_frame.hpp"
-#include "../firmware/common/network_core.hpp"
+#include "../esp_now/common/serial_frame.hpp"
+#include "../esp_now/common/network_core.hpp"
 #include <memory>
 #include <chrono>
 #include <yaml-cpp/yaml.h>
@@ -168,7 +168,7 @@ private:
         if (core_) {
             try {
                 auto frame = bridge::parse_radio(wire);
-                if (frame.function == 0x101) routes_[frame.source] = source;
+                routes_[frame.source] = source;
                 core_->receive(frame.source, wire);
             } catch (const std::out_of_range &) {
                 std::cerr << "Invalid radio frame\n";

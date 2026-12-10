@@ -1,5 +1,5 @@
 #pragma once
-#include "../../firmware/common/network_core.hpp"
+#include "../../esp_now/common/network_core.hpp"
 #include <fcntl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -20,9 +20,22 @@ public:
     std::function<void(const Bytes &)> incoming;
     explicit Link(const std::string &path) : path_(path)
     {
-        open_port();
+        try { open_port(); }
+        catch (const std::runtime_error &) { /* Keep the node available for status/recovery. */ }
     }
+    bool is_open() const { return fd_ >= 0; }
     ~Link() { close(fd_); }
+    const std::string &path() const { return path_; }
+    void suspend()
+    {
+        close(fd_);
+        fd_ = -1;
+        queue_.clear();
+        output_.clear();
+        waiting_ = false;
+        mac.clear();
+        decoder_ = bridge::HdlcDecoder();
+    }
     void reconnect()
     {
         close(fd_);
@@ -67,6 +80,7 @@ public:
         if (!waiting_ && output_.empty() && !queue_.empty()) start();
     }
     Bytes mac;
+    uint16_t profile_version = 0, radio_payload_limit = 0, peer_limit = 0;
     std::function<void()> ready;
 private:
     void open_port()
@@ -154,14 +168,17 @@ private:
                 throw std::runtime_error("ESP32 LAST_STATUS " + std::to_string(value[0]));
             if (property == bridge::info_property) {
                 bridge::Reader info(value);
-                if (info.number(2) != 1) throw std::runtime_error("Unsupported profile");
+                profile_version = info.number(2);
+                if (profile_version != 1) throw std::runtime_error("Unsupported profile");
                 mac = info.take(6);
+                radio_payload_limit = info.number(2);
+                peer_limit = info.number(2);
                 if (ready) ready();
             }
             if (property == bridge::stream_property && incoming) incoming(value);
     }
     std::string path_;
-    int fd_;
+    int fd_ = -1;
     bridge::HdlcDecoder decoder_;
     std::deque<Command> queue_;
     Bytes output_;

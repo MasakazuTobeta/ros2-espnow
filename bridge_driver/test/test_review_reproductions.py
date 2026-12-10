@@ -277,3 +277,27 @@ def test_reconnect_replays_topic_configuration(tmp_path):
         if driver is not None:
             driver.terminate()
             driver.wait(timeout=5)
+
+
+def test_request_before_advertisement_waits_for_peer_registration(setup):
+    node, device, start, _ = setup
+    calls = []
+    def add(request, response):
+        calls.append(request.a)
+        response.sum = request.a + request.b
+        return response
+    node.create_service(AddTwoInts, '/sum', add)
+    start('services', '/sum', SUM, 'server')
+    if not device.initial_server:
+        tid, value = device.expect(3, 2000002)
+        device.reply(tid, 6, 2000002, value)
+    request_id = bytes.fromhex('0102030405060708')
+    device.inject(A, 0x301, request_id + hashes('/sum', SUM) +
+                  serialize_message(AddTwoInts.Request(a=5, b=7)))
+    tid, value = device.expect(4, 2000001)
+    assert value == A and not calls
+    device.reply(tid, 7, 2000001, A)
+    until(lambda: len(calls) == 1, node)
+    _, destination, payload = device.outgoing(0x302)
+    assert destination == A and payload[:8] == request_id
+    assert deserialize_message(payload[8:], AddTwoInts.Response).sum == 12

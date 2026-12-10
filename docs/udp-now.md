@@ -19,3 +19,8 @@ peers: ["127.0.0.1:47002", "127.0.0.1:47003"]
 For a broadcast, send the same frame once from the bound socket to each configured remote endpoint. This list models radio reachability. Learn a sender MAC's return endpoint from a valid advertisement received from a listed endpoint. For ordinary unicast, require a registered radio peer and send only to its mapped endpoint. A successful UDP send reports local submission. Radio acknowledgment still requires an ACK frame from the peer.
 
 For integration tests, run one driver/emulator pair per container on a Docker internal network with localhost-only ROS discovery and a common domain ID. Check that both peers receive A's advertisement, that a topic subscribed to only by B reaches B alone, and that a Service request receives the expected ACK and response. Compare UDP payloads with firmware frame fixtures byte for byte. See the [isolation and loop checks](../TEST.md).
+
+The emulator learns a MAC-to-UDP return endpoint from every valid frame sent
+by a configured peer. A first Service/Action request can therefore receive its
+ACK and reply before that sender's advertisement arrives. The ROS driver queues
+requests until native/core peer registration completes.

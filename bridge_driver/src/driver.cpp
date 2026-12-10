@@ -1,4 +1,8 @@
 #include "link.hpp"
+#include "boot_tool.hpp"
+#include <std_srvs/srv/set_bool.hpp>
+#include <std_srvs/srv/trigger.hpp>
+#include <filesystem>
 #include "rpc.hpp"
 #include "filtered_subscription.hpp"
 #include <yaml-cpp/yaml.h>
@@ -6,6 +10,7 @@
 #include <action_msgs/msg/goal_status_array.hpp>
 #include <random>
 #include <rclcpp/serialization.hpp>
+#include <rclcpp/expand_topic_or_service_name.hpp>
 #include <cmath>
 #include <csignal>
 #include <rclcpp/version.h>
@@ -25,6 +30,19 @@ std::string hexadecimal(uint32_t value)
 {
     std::ostringstream out;
     out << std::hex << std::setw(8) << std::setfill('0') << value;
+    return out.str();
+}
+std::string json_string(const std::string &value)
+{
+    std::ostringstream out;
+    out << '"';
+    for (unsigned char byte : value) {
+        if (byte == '"' || byte == '\\') out << '\\' << byte;
+        else if (byte < 0x20)
+            out << "\\u" << std::hex << std::setw(4) << std::setfill('0') << unsigned(byte);
+        else out << byte;
+    }
+    out << '"';
     return out.str();
 }
 struct Topic {
@@ -66,6 +84,7 @@ struct Pending {
     Bytes goal;
 };
 struct RemoteCall { Bytes id, mac; uint64_t deadline; Bytes goal; };
+struct DeferredRequest { bridge::RadioFrame frame; uint64_t deadline; };
 
 class Driver : public rclcpp::Node {
 public:
@@ -87,7 +106,17 @@ public:
         retention_ = declare_parameter<double>("result_retention_sec", 60.0) * 1000;
         recovery_ = declare_parameter<double>("goal_recovery_sec", 10.0) * 1000;
         load(YAML::LoadFile(declare_parameter<std::string>("config_file", "")));
+        if (!link_.is_open()) {
+            offline_ = true;
+            last_error_ = "Cannot open configured serial port";
+        }
+        setup_usb_services();
         link_.ready = [this]() {
+            last_mac_ = link_.mac;
+            profile_version_ = link_.profile_version;
+            radio_payload_limit_ = link_.radio_payload_limit;
+            peer_limit_ = link_.peer_limit;
+            synchronized_ = false;
             link_.command(3, bridge::peers_property);
             configure();
         };
@@ -101,6 +130,140 @@ public:
         timer_ = create_wall_timer(std::chrono::milliseconds(10), [this]() { tick(); });
     }
 private:
+    using SetBootloader = std_srvs::srv::SetBool;
+    using ConnectionState = std_srvs::srv::Trigger;
+    void setup_usb_services()
+    {
+        esptool_path_ = declare_parameter<std::string>("esptool_path", "esptool.py");
+        auto seconds = declare_parameter<double>("mode_switch_timeout_sec", 10.0);
+        if (!std::isfinite(seconds) || seconds <= 0 || seconds > 300)
+            throw std::runtime_error("Mode switch timeout must be in (0, 300] seconds");
+        mode_timeout_ = static_cast<uint64_t>(seconds * 1000);
+        mode_service_ = create_service<SetBootloader>("~/set_bootloader",
+            [this](std::shared_ptr<rmw_request_id_t> header,
+                   std::shared_ptr<SetBootloader::Request> request) {
+                switch_mode(header, request->data);
+            });
+        state_service_ = create_service<ConnectionState>("~/get_connection_state",
+            [this](const std::shared_ptr<ConnectionState::Request>,
+                   std::shared_ptr<ConnectionState::Response> response) {
+                connection_state(*response);
+            });
+    }
+    std::string mac_text() const
+    {
+        std::ostringstream mac;
+        for (auto byte : last_mac_) {
+            if (mac.tellp() > 0) mac << ':';
+            mac << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
+        }
+        return mac.str();
+    }
+    void connection_state(ConnectionState::Response &response)
+    {
+        std::error_code error;
+        bool available = std::filesystem::exists(link_.path(), error);
+        bool connected = available && synchronized_ && !paused_;
+        std::string boot = "null";
+        if (available && (bootloader_ || connected)) boot = bootloader_ ? "true" : "false";
+        std::ostringstream json;
+        json << std::boolalpha << "{\"port\":" << json_string(link_.path())
+             << ",\"port_available\":" << available
+             << ",\"connected\":" << connected
+             << ",\"switching\":" << bool(mode_request_)
+             << ",\"mode\":" << json_string(current_mode(available))
+             << ",\"bootloader\":" << boot
+             << ",\"mac\":" << json_string(mac_text())
+             << ",\"info_cached\":" << !connected
+             << ",\"profile_version\":" << profile_version_
+             << ",\"radio_payload_limit\":" << radio_payload_limit_
+             << ",\"peer_limit\":" << peer_limit_
+             << ",\"last_error\":" << json_string(last_error_) << "}";
+        response.success = true;
+        response.message = json.str();
+    }
+    std::string current_mode(bool port_available) const
+    {
+        if (mode_request_) return "switching";
+        if (!port_available) return "disconnected";
+        if (bootloader_) return "bootloader";
+        if (synchronized_) return "running";
+        return paused_ ? "unknown" : "disconnected";
+    }
+    void mode_response(const std::shared_ptr<rmw_request_id_t> &header,
+                       bool success, const std::string &message)
+    {
+        SetBootloader::Response response;
+        response.success = success;
+        response.message = message;
+        try { mode_service_->send_response(*header, response); }
+        catch (const std::exception &error) {
+            RCLCPP_ERROR(get_logger(), "Cannot send mode response: %s", error.what());
+        }
+    }
+    void switch_mode(const std::shared_ptr<rmw_request_id_t> &header, bool bootloader)
+    {
+        if (mode_request_) { mode_response(header, false, "Mode switch already in progress"); return; }
+        if (!bootloader && synchronized_) {
+            mode_response(header, true, "Application already connected");
+            return;
+        }
+        mode_request_ = header;
+        target_bootloader_ = bootloader;
+        mode_deadline_ = milliseconds() + mode_timeout_;
+        disconnect();
+        link_.suspend();
+        paused_ = true;
+        bootloader_ = false;
+        tool_done_ = false;
+        last_error_.clear();
+        try { boot_tool_.start(esptool_path_, link_.path(), bootloader); }
+        catch (const std::exception &error) { finish_mode(false, error.what()); }
+    }
+    void finish_mode(bool success, const std::string &message)
+    {
+        if (!success) {
+            boot_tool_.cancel();
+            disconnect();
+            link_.suspend();
+            paused_ = true;
+            bootloader_ = false;
+            last_error_ = message;
+        }
+        auto header = mode_request_;
+        mode_request_.reset();
+        mode_response(header, success, message);
+    }
+    void mode_tick()
+    {
+        if (!mode_request_) return;
+        try {
+            if (milliseconds() >= mode_deadline_) {
+                finish_mode(false, "Mode switch timed out; device mode is unknown");
+                return;
+            }
+            if (!tool_done_) poll_mode_tool();
+            if (mode_request_ && tool_done_ && !target_bootloader_ && synchronized_)
+                finish_mode(true, "Application connected and configuration restored");
+        } catch (const std::exception &error) { finish_mode(false, error.what()); }
+    }
+    void poll_mode_tool()
+    {
+        auto result = boot_tool_.poll();
+        if (!result) return;
+        if (*result) {
+            finish_mode(false, "esptool failed with exit code " + std::to_string(*result));
+            return;
+        }
+        tool_done_ = true;
+        if (target_bootloader_) {
+            bootloader_ = true;
+            finish_mode(true, "ROM bootloader responded; serial forwarding paused");
+        } else {
+            paused_ = false;
+            next_reconnect_ = 0;
+        }
+    }
     void keys(const YAML::Node &object, const std::set<std::string> &allowed)
     {
         if (!object.IsMap()) throw std::runtime_error("Expected a configuration mapping");
@@ -124,16 +287,17 @@ private:
     {
         keys(entry, {"name", "type", "directions", "role", "qos", "feedback_qos"});
         auto name = entry["name"].as<std::string>();
-        if (name.empty() || name.front() != '/') throw std::runtime_error("Fully qualified name required");
+        const auto resolved = rclcpp::expand_topic_or_service_name(
+            name, get_name(), get_namespace(), kind != "topics");
         if (kind == "topics") {
             if (!entry["directions"].IsSequence() || !entry["directions"].size())
                 throw std::runtime_error("Topic directions required");
             for (const auto &direction : entry["directions"])
-                register_key(kind + name + direction.as<std::string>(), registrations);
+                register_key(kind + resolved + direction.as<std::string>(), registrations);
         } else {
             auto role = entry["role"].as<std::string>();
             if (role != "client" && role != "server") throw std::runtime_error("Invalid endpoint role");
-            register_key(kind + name + role, registrations);
+            register_key(kind + resolved + role, registrations);
         }
     }
     void register_key(const std::string &key, std::set<std::string> &registrations)
@@ -402,12 +566,20 @@ private:
                            item->name_hash, item->type_hash);
         if (config != configuration_) {
             configuration_ = config;
-            link_.command(3, bridge::advertise_property, config);
+            link_.command(3, bridge::advertise_property, config,
+                [this](unsigned status) { configured(status); });
         }
+    }
+    void configured(unsigned status)
+    {
+        if (status) throw std::runtime_error("Advertisement configuration rejected");
+        synchronized_ = true;
+        last_error_.clear();
     }
     bool send(const Bytes &mac, uint16_t operation, const Bytes &body,
               const Bytes &request_id = {}, uint64_t deadline = 0)
     {
+        if (paused_ || link_.mac.empty()) return false;
         auto frame = bridge::radio_frame(scope_, operation, link_.mac, body);
         if (frame.size() > 1470) {
             RCLCPP_ERROR(get_logger(), "Oversized frame (%zu bytes, limit 1470)", frame.size());
@@ -517,7 +689,7 @@ private:
     }
     void request_received(const bridge::RadioFrame &frame)
     {
-        if (!installed(frame.source)) return;
+        if (!installed(frame.source)) { defer_request(frame); return; }
         bridge::Reader reader(frame.payload);
         auto id = reader.take(8);
         auto name = reader.number(4, true);
@@ -532,6 +704,29 @@ private:
             }
             item->request.deserialize(body);
             accept_request(*item, frame.source, id);
+        }
+    }
+    void defer_request(const bridge::RadioFrame &frame)
+    {
+        if (deferred_requests_.size() >= 50) {
+            RCLCPP_ERROR(get_logger(), "Deferred request queue full");
+            return;
+        }
+        if (!peers_.count(frame.source) && !register_peer(frame.source)) return;
+        peers_.at(frame.source).expires = milliseconds() + discovery_timeout_;
+        deferred_requests_.push_back({frame, milliseconds() + uint64_t(timeout_)});
+    }
+    void drain_deferred_requests()
+    {
+        for (auto it = deferred_requests_.begin(); it != deferred_requests_.end();) {
+            if (it->deadline <= milliseconds()) {
+                RCLCPP_ERROR(get_logger(), "Request expired while waiting for peer registration");
+                it = deferred_requests_.erase(it);
+            } else if (installed(it->frame.source)) {
+                auto frame = std::move(it->frame);
+                it = deferred_requests_.erase(it);
+                request_received(frame);
+            } else ++it;
         }
     }
     void accept_request(Rpc &item, const Bytes &mac, const Bytes &id)
@@ -773,8 +968,10 @@ private:
     {
         if (!offline_) RCLCPP_ERROR(get_logger(), "Serial disconnected, pending outcomes unknown");
         offline_ = true;
+        synchronized_ = false;
         peers_.clear();
         pending_.clear();
+        deferred_requests_.clear();
         remote_calls_.clear();
         configuration_.clear();
         for (auto it = goals_.begin(); it != goals_.end();) {
@@ -792,6 +989,7 @@ private:
     }
     bool transport_tick()
     {
+        if (paused_) return false;
         try {
             if (offline_) {
                 if (milliseconds() < next_reconnect_) return false;
@@ -801,7 +999,8 @@ private:
             }
             link_.tick();
             return !link_.mac.empty();
-        } catch (const std::exception &) {
+        } catch (const std::exception &error) {
+            last_error_ = error.what();
             disconnect();
             return false;
         }
@@ -810,6 +1009,7 @@ private:
     {
         try {
             expire_pending();
+            mode_tick();
             bool online = transport_tick();
             if (online && milliseconds() >= next_graph_) {
                 configure();
@@ -817,13 +1017,23 @@ private:
             }
             expire(remote_calls_);
             expire_goals();
-            if (online) expire_peers();
+            if (online) { drain_deferred_requests(); expire_peers(); }
             for (auto &item : rpcs_) poll_rpc(*item);
         } catch (const std::exception &error) {
             RCLCPP_ERROR(get_logger(), "%s", error.what());
         }
     }
     Link link_;
+    BootTool boot_tool_;
+    std::string esptool_path_, last_error_;
+    Bytes last_mac_;
+    uint16_t profile_version_ = 0, radio_payload_limit_ = 0, peer_limit_ = 0;
+    bool paused_ = false, bootloader_ = false, synchronized_ = false;
+    bool target_bootloader_ = false, tool_done_ = false;
+    uint64_t mode_deadline_ = 0, mode_timeout_ = 10000;
+    std::shared_ptr<rmw_request_id_t> mode_request_;
+    rclcpp::Service<SetBootloader>::SharedPtr mode_service_;
+    rclcpp::Service<ConnectionState>::SharedPtr state_service_;
     uint16_t scope_;
     uint8_t channel_;
     uint32_t session_, sequence_ = 0;
@@ -839,6 +1049,7 @@ private:
     std::vector<std::unique_ptr<Rpc>> rpcs_;
     std::map<Bytes, Peer> peers_;
     std::map<Bytes, Pending> pending_;
+    std::deque<DeferredRequest> deferred_requests_;
     std::map<std::pair<Rpc *, int64_t>, RemoteCall> remote_calls_;
     Bytes configuration_;
     rclcpp::TimerBase::SharedPtr timer_;
