@@ -1,6 +1,6 @@
 # Bridge discovery draft
 
-Status: requirements and provisional wire format, pending implementation.
+Status: first-release requirements and provisional wire format. A development subset has been implemented and hardware-validated; see [driver status](driver.md#remaining-work) and [hardware validation](../TEST.md#hardware-validation).
 
 ## Behavior
 

@@ -74,12 +74,22 @@ class NetworkCore {
 public:
     using Radio = std::function<bool(const Bytes &, const Bytes &)>;
     using Serial = std::function<bool(const Bytes &)>;
-    NetworkCore(Bytes mac, Radio radio, Serial serial)
-        : mac_(std::move(mac)), radio_(std::move(radio)), serial_(std::move(serial))
+    NetworkCore(Bytes mac, Radio radio, Serial serial, bool async_radio = false, uint16_t capacity = 20)
+        : mac_(std::move(mac)), radio_(std::move(radio)), serial_(std::move(serial)),
+          async_radio_(async_radio), peer_capacity_(capacity)
     {
         if (mac_.size() != 6) throw std::invalid_argument("MAC length");
     }
 
+    std::function<bool(uint8_t)> set_channel = [](uint8_t) { return true; };
+    std::function<bool(const Bytes &, bool)> change_peer = [](const Bytes &, bool) { return true; };
+    void radio_complete(bool success)
+    {
+        if (!radio_inflight_) return;
+        radio_inflight_ = false;
+        finish_radio(radio_header_, success);
+    }
+    void receive_drops(uint32_t count) { rx_drops_ += count; }
     void usb(const Bytes &data)
     {
         uint8_t header = 0x80;
@@ -95,13 +105,14 @@ public:
         }
     }
 
-    void receive(const Bytes &source, const Bytes &wire)
+    void receive(const Bytes &source, const Bytes &wire, int8_t rssi = -40)
     {
         try {
             if (wire.size() > 1470) return;
             auto frame = parse_radio(wire);
             if (frame.source != source || frame.scope != scope_) return;
             ++rx_count_;
+            rssi_ = rssi;
             if (frame.function == 0x501 || frame.function == 0x502) {
                 acknowledge(source, frame);
             } else if (request_code(frame.function) || response_code(frame.function)) {
@@ -159,7 +170,7 @@ private:
             number(value, 1, 2);
             value.insert(value.end(), mac_.begin(), mac_.end());
             number(value, 1470, 2);
-            number(value, 20, 2);
+            number(value, peer_capacity_, 2);
         } else if (property == peers_property) {
             for (const auto &peer : peers_) value.insert(value.end(), peer.begin(), peer.end());
         } else if (property == advertise_property) {
@@ -176,18 +187,31 @@ private:
     void peer_edit(uint8_t header, uint32_t command, const Bytes &value)
     {
         if (command == 3 && value.empty()) {
-            peers_.clear();
-            reply(header, 6, peers_property, {});
+            purge_peers(header);
             return;
         }
         if (value.size() != 6) { status(header, 3); return; }
         if (command == 4) {
-            if (peers_.size() >= 20 && !peers_.count(value)) { status(header, 11); return; }
-            peers_.insert(value);
+            if (peers_.size() >= peer_capacity_ && !peers_.count(value)) { status(header, 11); return; }
+            if (!edit_peer(value, true)) { status(header, 1); return; }
         } else if (command == 5) {
-            peers_.erase(value);
+            if (!edit_peer(value, false)) { status(header, 1); return; }
         } else { status(header, 2); return; }
         reply(header, command + 3, peers_property, value);
+    }
+    bool edit_peer(const Bytes &mac, bool insert)
+    {
+        if (!change_peer(mac, insert)) return false;
+        if (insert) peers_.insert(mac); else peers_.erase(mac);
+        return true;
+    }
+    void purge_peers(uint8_t header)
+    {
+        while (!peers_.empty()) {
+            auto mac = *peers_.begin();
+            if (!edit_peer(mac, false)) { status(header, 1); return; }
+        }
+        reply(header, 6, peers_property, {});
     }
     void configure(uint8_t header, const Bytes &value)
     {
@@ -199,6 +223,7 @@ private:
         if (enabled > 1 || channel < 1 || channel > 11) { status(header, 3); return; }
         for (std::size_t i = 4; i < value.size(); i += 9)
             if (value[i] > 2) { status(header, 3); return; }
+        if (!set_channel(channel)) { status(header, 1); return; }
         configuration_ = value;
         enabled_ = enabled;
         if (!enabled_) transmissions_[0].clear();
@@ -230,15 +255,25 @@ private:
         transmissions_[group].push_back({mac, wire, header});
         return true;
     }
+    void finish_radio(uint8_t header, bool success)
+    {
+        if (success) ++tx_ok_; else ++tx_failed_;
+        if (header) status(header, success ? 0 : 1);
+    }
     void drain()
     {
+        if (radio_inflight_) return;
         auto group = next_group();
         if (group == 4) return;
         auto entry = std::move(transmissions_[group].front());
         transmissions_[group].pop_front();
+        radio_inflight_ = async_radio_;
+        radio_header_ = entry.header;
         bool success = radio_(entry.mac, entry.wire);
-        if (success) ++tx_ok_; else ++tx_failed_;
-        if (entry.header) status(entry.header, success ? 0 : 1);
+        if (!async_radio_ || !success) {
+            radio_inflight_ = false;
+            finish_radio(entry.header, success);
+        }
     }
     unsigned next_group()
     {
@@ -283,7 +318,7 @@ private:
         Bytes value = source;
         const auto &destination = advertisement ? broadcast : mac_;
         value.insert(value.end(), destination.begin(), destination.end());
-        value.push_back(uint8_t(-40));
+        value.push_back(uint8_t(rssi_));
         number(value, wire.size(), 2);
         value.insert(value.end(), wire.begin(), wire.end());
         bool accepted = serial_message(stream_property, value);
@@ -373,6 +408,10 @@ private:
     Radio radio_;
     Serial serial_;
     std::set<Bytes> peers_;
+    bool async_radio_ = false, radio_inflight_ = false;
+    uint8_t radio_header_ = 0;
+    uint16_t peer_capacity_ = 20;
+    int8_t rssi_ = -40;
     Bytes configuration_{0, 1, 0, 0};
     bool enabled_ = false;
     uint8_t channel_ = 1;

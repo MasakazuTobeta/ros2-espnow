@@ -1,4 +1,5 @@
-#include "../../firmware/common/network_core.hpp"
+#include "../../esp_now/common/network_core.hpp"
+#include "../../esp_now/common/status_led.hpp"
 #include <stdexcept>
 
 void require(bool value)
@@ -65,8 +66,69 @@ void rejected_request_is_never_retried()
     require(requests == 0);
 }
 
+void asynchronous_completion()
+{
+    bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2}, response;
+    unsigned calls = 0;
+    bridge::NetworkCore core(local, [&](const auto &, const auto &) { ++calls; return true; },
+        [&](const auto &value) { response = value; return true; }, true, 19);
+    core.usb(command(4, bridge::peers_property, peer));
+    auto wire = bridge::radio_frame(0, 0x201, local, bridge::Bytes(8));
+    auto value = peer;
+    bridge::number(value, wire.size(), 2);
+    value.insert(value.end(), wire.begin(), wire.end());
+    core.usb(command(3, bridge::stream_property, value));
+    response.clear();
+    core.tick(1);
+    core.tick(2);
+    require(calls == 1 && response.empty());
+    core.radio_complete(false);
+    require(response == bridge::Bytes({0x81,6,0,1}));
+    core.radio_complete(true);
+    require(response == bridge::Bytes({0x81,6,0,1}));
+    core.usb(command(3, bridge::stream_property, value));
+    response.clear();
+    core.tick(3);
+    require(calls == 2 && response.empty());
+    core.radio_complete(true);
+    require(response == bridge::Bytes({0x81,6,0,0}));
+}
+
+void hardware_control_failure()
+{
+    bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2}, response;
+    bridge::NetworkCore core(local, [](const auto &, const auto &) { return true; },
+        [&](const auto &value) { response = value; return true; });
+    core.change_peer = [](const auto &, bool) { return false; };
+    core.usb(command(4, bridge::peers_property, peer));
+    require(response == bridge::Bytes({0x81,6,0,1}));
+    core.usb(command(2, bridge::peers_property, {}));
+    require(response.size() == 5);
+    core.set_channel = [](uint8_t) { return false; };
+    core.usb(command(3, bridge::advertise_property, {1,3,123,0}));
+    require(response == bridge::Bytes({0x81,6,0,1}));
+    core.usb(command(2, bridge::advertise_property, {}));
+    require(bridge::Bytes(response.end()-4, response.end()) == bridge::Bytes({0,1,0,0}));
+}
+
+void activity_led()
+{
+    bridge::StatusLed led;
+    require(!led.heartbeat_due(0) && !led.heartbeat_due(499));
+    require(led.heartbeat_due(500));
+    require(!led.toggle());
+    require(led.toggle());
+    require(!led.toggle());
+    require(!led.heartbeat_due(999) && led.heartbeat_due(1000));
+    require(led.toggle());
+    require(!led.heartbeat_due(1001));
+}
+
 int main()
 {
+    activity_led();
+    asynchronous_completion();
+    hardware_control_failure();
     scheduling();
     rejected_request_is_never_retried();
     bridge::Bytes check{'1','2','3','4','5','6','7','8','9'};

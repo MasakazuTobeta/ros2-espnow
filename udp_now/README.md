@@ -1,6 +1,6 @@
 # UDP-NOW development baseline
 
-This executable emulates the firmware currently in the repository. It exposes a raw PTY and transfers the existing driver's byte-array broadcast payload unchanged in UDP datagrams. The real firmware and emulator compile the same C++ serial framing encoder and streaming decoder from `firmware/common/serial_frame.hpp`.
+This executable emulates the firmware currently in the repository. It exposes a raw PTY and transfers the existing driver's byte-array broadcast payload unchanged in UDP datagrams. The real firmware and emulator compile the same C++ serial framing encoder and streaming decoder from `esp_now/common/serial_frame.hpp`.
 
 An opt-in Spinel transport also implements the six USB properties, scoped periodic advertisements, MAC endpoint learning and reliable request/response transport for Service and Action operation codes. The [C++ development driver](../bridge_driver/README.md) supplies runtime-typed ROS proxies and basic Action lifecycle handling. See the [target design](../docs/udp-now.md). UDP-NOW currently supports IPv4 endpoints and up to 1,490 payload bytes, matching the current ByteArray interface. UDP transport does not model RF loss, channel interference or hardware timing.
 
