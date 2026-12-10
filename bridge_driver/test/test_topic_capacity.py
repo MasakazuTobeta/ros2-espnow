@@ -83,6 +83,8 @@ def test_statistics_separate_search_width_from_observed_variation(capacity, tmp_
     capacity.export_boundaries(rows, [summary], tmp_path / 'boundary.png')
     assert 'repetition' in (tmp_path / 'boundary.csv').read_text()
     assert 'bounded_n,median_hz' in (tmp_path / 'boundary-summary.csv').read_text()
+    assert b'\r' not in (tmp_path / 'boundary.csv').read_bytes()
+    assert b'\r' not in (tmp_path / 'boundary-summary.csv').read_bytes()
 
 
 def test_single_and_unbounded_searches_do_not_invent_variance(capacity):

@@ -113,11 +113,11 @@ def boundary_statistics(points):
 def export_boundaries(points, summaries, output):
     fields = ['load_B_sec', 'repetition', 'stable_hz', 'growing_hz']
     with output.with_suffix('.csv').open('w', newline='') as stream:
-        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction='ignore')
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction='ignore', lineterminator='\n')
         writer.writeheader()
         writer.writerows(points)
     with output.with_name(output.stem + '-summary.csv').open('w', newline='') as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(summaries[0]))
+        writer = csv.DictWriter(stream, fieldnames=list(summaries[0]), lineterminator='\n')
         writer.writeheader()
         writer.writerows(summaries)
 
