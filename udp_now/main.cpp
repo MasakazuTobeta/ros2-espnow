@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <pty.h>
 #include <unistd.h>
+#include <algorithm>
 #include <array>
 #include <deque>
 #include <iostream>
@@ -43,8 +44,7 @@ public:
         for (const auto &item : config["peers"]) {
             auto peer = endpoint(item.as<std::string>());
             if (same(peer, local)) throw std::runtime_error("Self peer");
-            for (const auto &existing : peers_)
-                if (same(peer, existing)) throw std::runtime_error("Duplicate peer");
+            if (has_endpoint(peer)) throw std::runtime_error("Duplicate peer");
             peers_.push_back(peer);
         }
         socket_ = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
@@ -84,6 +84,12 @@ public:
     }
 
 private:
+    bool has_endpoint(const sockaddr_in &address) const
+    {
+        return std::any_of(peers_.begin(), peers_.end(),
+                           [&](const auto &peer) { return same(peer, address); });
+    }
+
     static bridge::Bytes parse_mac(const std::string &text)
     {
         bridge::Bytes mac;
@@ -161,9 +167,7 @@ private:
         const auto size = recvfrom(socket_, buffer.data(), buffer.size(), 0,
                                    reinterpret_cast<sockaddr *>(&source), &length);
         if (size < 0 || size > ssize_t(bridge::payload_limit)) return;
-        bool allowed = false;
-        for (const auto &peer : peers_) allowed |= same(peer, source);
-        if (!allowed) return;
+        if (!has_endpoint(source)) return;
         bridge::Bytes wire(buffer.begin(), buffer.begin() + size);
         if (core_) {
             try {

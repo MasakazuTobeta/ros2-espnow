@@ -15,12 +15,16 @@ trap cleanup EXIT
 docker network create --internal "$network" >/dev/null
 docker run -d --name "$left" --network "$network" "$image" sleep infinity >/dev/null
 docker run -d --name "$right" --network "$network" "$image" sleep infinity >/dev/null
-docker exec "$left" /bin/bash /src/bridge_driver/test/entrypoint.sh bash -c 'source /tmp/ws/install/setup.bash && python3 /src/bridge_driver/test/peer_churn.py'
-docker exec "$left" /bin/bash /src/bridge_driver/test/entrypoint.sh bash -c 'source /tmp/ws/install/setup.bash && python3 -m pytest -q /src/bridge_driver/test/test_review_reproductions.py /src/bridge_driver/test/test_usb_services.py /src/bridge_driver/test/test_relative_names.py /src/bridge_driver/test/test_latency_tools.py'
+# docker exec does not run the image entrypoint. Apply the same discovery
+# settings to every ROS process, including the detached server.
+ros=(bash /src/tests/ros-entrypoint.sh bash -c 'source /tmp/ws/install/setup.bash && exec "$@"' bash)
+suite=/src/bridge_driver/test
+docker exec "$left" "${ros[@]}" python3 "$suite/peer_churn.py"
+docker exec "$left" "${ros[@]}" python3 -m pytest -q "$suite"
 left_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$left")
 right_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$right")
-docker exec -d "$right" /bin/bash /src/bridge_driver/test/entrypoint.sh bash -c "source /tmp/ws/install/setup.bash && python3 /src/bridge_driver/test/host.py 2 0.0.0.0 '$left_ip' > /tmp/server.log 2>&1"
-if ! docker exec "$left" /bin/bash /src/bridge_driver/test/entrypoint.sh bash -c "source /tmp/ws/install/setup.bash && python3 /src/bridge_driver/test/host.py 1 0.0.0.0 '$right_ip'"; then
+docker exec -d "$right" "${ros[@]}" bash -c 'exec python3 "$@" > /tmp/server.log 2>&1' bash "$suite/host.py" 2 0.0.0.0 "$left_ip"
+if ! docker exec "$left" "${ros[@]}" python3 "$suite/host.py" 1 0.0.0.0 "$right_ip"; then
     docker exec "$right" cat /tmp/server.log
     exit 1
 fi

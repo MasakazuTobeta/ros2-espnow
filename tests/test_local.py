@@ -19,8 +19,9 @@ def run(*args):
 def test_transport(distro):
     image = f'udp-now-test:{distro}'
     run('docker', 'build', '--build-arg', f'ROS_DISTRO={distro}', '-t', image, 'udp_now')
-    run('docker', 'run', '--rm', '--network', 'none', '-e', 'ROS_LOCALHOST_ONLY=1',
-        '-v', f'{ROOT}:/src:ro', image, 'bash', '/src/udp_now/test/run.sh')
+    run('docker', 'run', '--rm', '--network', 'none',
+        '-v', f'{ROOT}:/src:ro', image, 'bash', '/src/tests/ros-entrypoint.sh',
+        'bash', '/src/udp_now/test/run.sh')
 
 
 @pytest.mark.parametrize('distro', DISTRIBUTIONS)

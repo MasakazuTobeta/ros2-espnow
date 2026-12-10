@@ -5,12 +5,11 @@
 #include <filesystem>
 #include "rpc.hpp"
 #include "filtered_subscription.hpp"
-#include <yaml-cpp/yaml.h>
+#include "config.hpp"
 #include <action_msgs/srv/cancel_goal.hpp>
 #include <action_msgs/msg/goal_status_array.hpp>
 #include <random>
 #include <rclcpp/serialization.hpp>
-#include <rclcpp/expand_topic_or_service_name.hpp>
 #include <cmath>
 #include <csignal>
 #include <rclcpp/version.h>
@@ -264,74 +263,12 @@ private:
             next_reconnect_ = 0;
         }
     }
-    void keys(const YAML::Node &object, const std::set<std::string> &allowed)
-    {
-        if (!object.IsMap()) throw std::runtime_error("Expected a configuration mapping");
-        for (const auto &entry : object)
-            if (!allowed.count(entry.first.as<std::string>()))
-                throw std::runtime_error("Unknown configuration key: " + entry.first.as<std::string>());
-    }
-    void validate(const YAML::Node &config)
-    {
-        keys(config, {"topics", "services", "actions"});
-        std::set<std::string> registrations;
-        for (const std::string kind : {"topics", "services", "actions"}) {
-            auto entries = config[kind];
-            if (!entries) continue;
-            if (!entries.IsSequence()) throw std::runtime_error(kind + " must be a list");
-            for (const auto &entry : entries) validate_entry(kind, entry, registrations);
-        }
-    }
-    void validate_entry(const std::string &kind, const YAML::Node &entry,
-                        std::set<std::string> &registrations)
-    {
-        keys(entry, {"name", "type", "directions", "role", "qos", "feedback_qos"});
-        auto name = entry["name"].as<std::string>();
-        const auto resolved = rclcpp::expand_topic_or_service_name(
-            name, get_name(), get_namespace(), kind != "topics");
-        if (kind == "topics") {
-            if (!entry["directions"].IsSequence() || !entry["directions"].size())
-                throw std::runtime_error("Topic directions required");
-            for (const auto &direction : entry["directions"])
-                register_key(kind + resolved + direction.as<std::string>(), registrations);
-        } else {
-            auto role = entry["role"].as<std::string>();
-            if (role != "client" && role != "server") throw std::runtime_error("Invalid endpoint role");
-            register_key(kind + resolved + role, registrations);
-        }
-    }
-    void register_key(const std::string &key, std::set<std::string> &registrations)
-    {
-        if (!registrations.insert(key).second) throw std::runtime_error("Duplicate registration: " + key);
-    }
     void load(const YAML::Node &config)
     {
-        validate(config);
+        config::validate(config, get_name(), get_namespace());
         for (const auto &entry : config["topics"]) add_topic(entry);
         for (const auto &entry : config["services"]) add_service(entry);
         for (const auto &entry : config["actions"]) add_action(entry);
-    }
-    void choice(const std::string &value, const std::set<std::string> &allowed)
-    {
-        if (!allowed.count(value)) throw std::runtime_error("Invalid QoS policy: " + value);
-    }
-    rclcpp::QoS qos(const YAML::Node &entry, const char *key = "qos")
-    {
-        auto settings = entry[key] ? entry[key] : YAML::Node(YAML::NodeType::Map);
-        keys(settings, {"depth", "reliability", "durability", "history"});
-        int depth = settings["depth"].as<int>(10);
-        auto reliability = settings["reliability"].as<std::string>("reliable");
-        auto durability = settings["durability"].as<std::string>("volatile");
-        auto history = settings["history"].as<std::string>("keep_last");
-        if (depth <= 0) throw std::runtime_error("Invalid QoS depth");
-        choice(reliability, {"reliable", "best_effort"});
-        choice(durability, {"volatile", "transient_local"});
-        choice(history, {"keep_last", "keep_all"});
-        rclcpp::QoS value(depth);
-        if (history == "keep_all") value.keep_all();
-        if (reliability == "best_effort") value.best_effort();
-        if (durability == "transient_local") value.transient_local();
-        return value;
     }
     rclcpp::GenericSubscription::SharedPtr filtered_subscription(
         const std::string &name, const std::string &type, const rclcpp::QoS &quality,
@@ -374,9 +311,10 @@ private:
             item->rx |= text == "rx";
             item->tx |= text == "tx";
         }
-        if (item->rx) item->publisher = create_generic_publisher(item->name, item->type, qos(entry));
+        const auto quality = config::qos(entry);
+        if (item->rx) item->publisher = create_generic_publisher(item->name, item->type, quality);
         if (item->tx) {
-            item->subscription = filtered_subscription(item->name, item->type, qos(entry),
+            item->subscription = filtered_subscription(item->name, item->type, quality,
                 [this, weak = std::weak_ptr<Topic>(item)](std::shared_ptr<rclcpp::SerializedMessage> message) {
                     auto item = weak.lock();
                     if (!item) return;
@@ -408,7 +346,7 @@ private:
         auto name = entry["name"].as<std::string>();
         auto type = entry["type"].as<std::string>();
         rpc(name, type, entry["role"].as<std::string>() == "client",
-            hash(name), hash(type), 0x301, "services", qos(entry).get_rmw_qos_profile());
+            hash(name), hash(type), 0x301, "services", config::qos(entry).get_rmw_qos_profile());
     }
     void add_action(const YAML::Node &entry)
     {
@@ -420,7 +358,7 @@ private:
         action->type = type;
         action->name_hash = hash(name);
         action->type_hash = hash(type);
-        auto quality = qos(entry).get_rmw_qos_profile();
+        auto quality = config::qos(entry).get_rmw_qos_profile();
         rpc(name + "/_action/send_goal", type + "_SendGoal", remote,
             action->name_hash, action->type_hash, 0x401, "actions", quality);
         rpc(name + "/_action/cancel_goal", "action_msgs/srv/CancelGoal", remote,
@@ -430,7 +368,7 @@ private:
         action->remote = remote;
         action->library = std::make_shared<TypeLibrary>(type);
         action->feedback = std::make_shared<Message>(*action->library, "_FeedbackMessage");
-        setup_updates(action, qos(entry, "feedback_qos"));
+        setup_updates(action, config::qos(entry, "feedback_qos"));
         actions_.push_back(action);
     }
     void setup_updates(const std::shared_ptr<Action> &action, const rclcpp::QoS &feedback_qos)

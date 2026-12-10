@@ -1,18 +1,21 @@
 # ros2-espnow
 
-ros2-espnow is a ROS 2 bridge for exchanging data directly between mobile robots over ESP-NOW. Each robot runs a ROS 2 node on its host computer and connects to an ESP32 over USB. The ESP32 broadcasts to nearby peers without a Wi-Fi access point. Robots can continue using their usual network for other traffic.
+ros2-espnow bridges YAML-configured ROS 2 Topics, Services and Actions between
+robots over ESP-NOW. Each Linux host runs a C++ driver connected to an ESP32
+over USB. The boards discover peers by broadcast and exchange data by unicast
+without a Wi-Fi access point.
 
-Basic ESP-NOW bridge operation has been verified with up to four XIAO ESP32-C6 boards: discovery, domain separation, Topic, Service and Action forwarding. The remaining peers continued communicating while one board was in bootloader mode. Long-duration and high-load validation remain open.
+| To use the bridge | Start here |
+| --- | --- |
+| On XIAO ESP32-C6 | Build the native Spinel [firmware profile](esp_now/README.md#build-profiles) and start the [C++ driver](bridge_driver/README.md#start). |
+| Without hardware | Run one [UDP-NOW emulator](udp_now/README.md) per virtual board and point each driver at its emulator's serial port. |
+| With the legacy byte-array interface | Use the default firmware profile with the [Python driver](communication/README.md). |
 
-Operate the first release only in a radio environment where all participating devices are trusted. ESP-NOW traffic is unencrypted, and the bridge accepts requests from discovered peers without authenticating their identity. See the [discovery trust model](docs/discovery.md#trust-model).
-
-## Bridge implementations
-
-The [C++ driver](bridge_driver/README.md) bridges YAML-configured ROS 2 Topics, Services and Actions using runtime type support. The [UDP-NOW emulator](udp_now/README.md) provides the Spinel serial interface through a Linux PTY and carries the radio frames over UDP. It supports development and integration testing before ESP32 cross-testing. Action cancellation supports one goal UUID per request. See the [discovery and routing design](docs/discovery.md).
-
-The default [ESP32 firmware](esp_now/README.md) and legacy [Python driver](communication/README.md) use the byte-array protocol. An opt-in Spinel harness supports USB-only C++ driver validation on real hardware. The opt-in native ESP-NOW profile supports the C++ driver on XIAO ESP32-C6.
-
-The [ROS CI matrix](.github/workflows/udp-now.yaml) covers Humble, Iron, Jazzy, Kilted and Lyrical. The [firmware workflow](.github/workflows/compile.yaml) builds for ESP32-C3, S3 and C6.
+Discovery, domain separation and forwarding have been verified with up to four
+XIAO ESP32-C6 boards. Sustained load and range remain open. The current release
+requires trusted peers because radio traffic is unencrypted and unauthenticated.
+See the [hardware results](TEST.md#hardware-validation) and
+[trust model](docs/discovery.md#trust-model).
 
 ## Getting started
 
@@ -23,7 +26,9 @@ git clone --depth 1 --branch develop https://github.com/MasakazuTobeta/ros2-espn
 cd ros2-espnow
 ```
 
-Run `pytest` from the repository root for the complete hardware-free matrix after the [one-time test setup](TEST.md#local-validation).
+After the [one-time test setup](TEST.md#local-validation), run `pytest` from the
+repository root. The hardware-free matrix covers ROS 2 Humble, Iron, Jazzy,
+Kilted and Lyrical, plus firmware builds for ESP32-C3, S3 and C6.
 
 Keep machine-specific YAML, captures and test logs under the ignored `.runtime/` directory.
 

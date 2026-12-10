@@ -2,12 +2,9 @@
 
 The `bridge_driver` ROS package connects the Spinel interface to runtime-typed ROS endpoints. It uses generic subscriptions/publishers for topics and dynamically loaded ROS type support and introspection for service requests/responses. Action forwarding uses the generated SendGoal, CancelGoal and GetResult services plus FeedbackMessage and GoalStatus topics. The generated service types and message fields come from the installed interface packages. No application service or action type registry is compiled into the driver. On Iron, the generic C++ library can omit the service lookup symbol. In that case the driver loads the Fast DDS C++ service handle for the static Fast DDS RMW, or the C++ introspection handle for introspection-based middleware.
 
-Start UDP-NOW with `protocol: spinel`, then pass its PTY and the bridge YAML:
+## Bridge configuration
 
-```bash
-ros2 run bridge_driver driver --ros-args \
-  -p port:=/dev/pts/3 -p config_file:=/path/to/bridge.yaml
-```
+Pass the serial path and YAML file as shown in the [driver quick start](../bridge_driver/README.md#start).
 
 For example, a receiving application that calls a remote server can use:
 
@@ -33,11 +30,29 @@ An absolute name and a relative name have different radio identities. Topic QoS 
 
 The driver derives scope and radio channel from the effective ROS domain, configures advertisements when the local graph changes, learns routes from advertisements and expires routes with a monotonic clock. It exposes remote services after discovery. Calls use independent session/sequence request IDs and finite deadlines. Action goals stay associated with their original MAC. Single-goal cancellation is supported, bulk cancellation is rejected, and confirmed terminal GetResult responses are cached for a bounded period. Generic Topic subscriptions filter the driver's own publishers using publisher GIDs before forwarding.
 
-Parameters are `port`, `config_file`, `protocol_namespace`, `discovery_timeout_sec`, `response_timeout_sec`, `result_retention_sec` and `goal_recovery_sec`. Defaults for the four durations are 5, 10, 60 and 10 seconds respectively. These are development defaults. USB management parameters are described below. USB failures clear pending exchanges and unfinished goals. Reconnection attempts reuse the configured serial path and reinstall the current configuration. A persistent PTY symlink or stable hardware path is required if the OS renumbers the device.
+## Timing and reconnection
+
+| Parameter | Default | Purpose |
+| --- | --- | --- |
+| `discovery_timeout_sec` | 5 s | Expire advertised peers and routes. |
+| `response_timeout_sec` | 10 s | Bound a pending exchange. |
+| `result_retention_sec` | 60 s | Retain a confirmed Action result. |
+| `goal_recovery_sec` | 10 s | Allow time for a goal's peer to return. |
+
+The `protocol_namespace` parameter defaults to `ros2-espnow` and contributes to the radio scope.
+
+USB failures clear pending exchanges and unfinished goals. Reconnection attempts reuse the configured serial path and reinstall the current configuration. A persistent PTY symlink or stable hardware path is required if the OS renumbers the device.
 
 Confirmed Action results remain available through the local proxy while USB is disconnected. The first confirmed result starts the retention timer. Discovery routes become usable after the radio confirms peer insertion. Once presence expires, the driver removes the peer after outstanding exchanges and active goal bindings release it. A new serial session clears stale radio registrations before rediscovery.
 
 The driver cancels queued requests when their exchange expires. Once a serial write has started, delivery is uncertain and the driver finishes the frame. A server-side driver rejects a duplicate SendGoal UUID and preserves the first requester’s MAC. Removing a goal also updates the retained ROS Status array. Scripted PTY tests cover expiry during USB backpressure, duplicate requests from a second peer and Status after result retention.
+
+A valid scoped Service/Action request can arrive before the sender's advertisement
+or peer-insertion acknowledgement. The driver holds up to 50 such requests for
+the response timeout, registers the actual source MAC, and dispatches only after
+registration succeeds. USB disconnect clears this queue. Expired/overflowed
+requests are logged and discarded. This avoids losing the first request during
+asymmetric discovery.
 
 ## Isolated integration test
 
@@ -119,10 +134,3 @@ Example status JSON while the application is connected:
 ```json
 {"port":"/dev/ttyACM3","port_available":true,"connected":true,"switching":false,"mode":"running","bootloader":false,"mac":"02:00:00:00:00:01","info_cached":false,"profile_version":1,"radio_payload_limit":1470,"peer_limit":20,"last_error":""}
 ```
-
-A valid scoped Service/Action request can arrive before the sender's advertisement
-or peer-insertion acknowledgement. The driver holds up to 50 such requests for
-the response timeout, registers the actual source MAC, and dispatches only after
-registration succeeds. USB disconnect clears this queue. Expired/overflowed
-requests are logged and discarded. This avoids losing the first request during
-asymmetric discovery.
