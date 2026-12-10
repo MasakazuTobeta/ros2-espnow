@@ -31,4 +31,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements-test.txt
-      - run: pytest -v tests/test_local.py::test_complexity
+      - name: Check complexity and hardware discovery
+        run: >-
+          pytest -v tests/test_local.py::test_complexity
+          tests/test_hardware_devices.py tests/test_hardware.py

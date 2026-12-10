@@ -1,4 +1,5 @@
 #include "link.hpp"
+#include "serial_events.hpp"
 #include "boot_tool.hpp"
 #include <std_srvs/srv/set_bool.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -13,6 +14,8 @@
 #include <cmath>
 #include <csignal>
 #include <rclcpp/version.h>
+#include <rclcpp/parameter_event_handler.hpp>
+#include <limits>
 
 namespace host {
 uint32_t hash(const std::string &text)
@@ -122,15 +125,43 @@ public:
         link_.incoming = [this](const Bytes &value) {
             try { receive(value); }
             catch (const std::exception &error) {
-                RCLCPP_ERROR(get_logger(), "Discarding invalid radio payload: %s", error.what());
+                RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                    "Discarding invalid radio payload: %s", error.what());
             }
         };
+        link_.pressure = [this](size_t used, size_t capacity) {
+            RCLCPP_WARN(get_logger(), "USB send queue occupancy high (%zu/%zu commands)", used, capacity);
+        };
+        serial_events_ = std::make_shared<SerialEvents>([this]() { tick(true); });
+        get_node_waitables_interface()->add_waitable(serial_events_, nullptr);
+        link_.watch = [events = serial_events_](int descriptor) { events->watch(descriptor); };
+        link_.blocked = [events = serial_events_](bool writing) { events->writing(writing); };
+        serial_events_->watch(link_.descriptor());
         link_.command(2, bridge::info_property);
-        timer_ = create_wall_timer(std::chrono::milliseconds(10), [this]() { tick(); });
+        setup_maintenance_timer();
     }
 private:
     using SetBootloader = std_srvs::srv::SetBool;
     using ConnectionState = std_srvs::srv::Trigger;
+    void setup_maintenance_timer()
+    {
+        rcl_interfaces::msg::ParameterDescriptor descriptor;
+        descriptor.description = "Timeout and reconnection check period in microseconds; USB I/O is event driven";
+        descriptor.integer_range.resize(1);
+        descriptor.integer_range[0].from_value = 1;
+        descriptor.integer_range[0].to_value = std::numeric_limits<int>::max();
+        auto interval = declare_parameter<int>("maintenance_interval_us", 1000, descriptor);
+        set_maintenance_timer(interval);
+        parameter_events_ = std::make_shared<rclcpp::ParameterEventHandler>(this);
+        maintenance_parameter_ = parameter_events_->add_parameter_callback("maintenance_interval_us",
+            [this](const rclcpp::Parameter &parameter) { set_maintenance_timer(parameter.as_int()); });
+    }
+    void set_maintenance_timer(int64_t interval)
+    {
+        auto timer = create_wall_timer(std::chrono::microseconds(interval), [this]() { tick(); });
+        if (timer_) timer_->cancel();
+        timer_ = std::move(timer);
+    }
     void setup_usb_services()
     {
         esptool_path_ = declare_parameter<std::string>("esptool_path", "esptool.py");
@@ -177,6 +208,10 @@ private:
              << ",\"profile_version\":" << profile_version_
              << ",\"radio_payload_limit\":" << radio_payload_limit_
              << ",\"peer_limit\":" << peer_limit_
+             << ",\"tx_queue_depth\":" << link_.queued_commands()
+             << ",\"tx_queue_capacity\":" << Link::queue_capacity
+             << ",\"tx_inflight\":" << link_.in_flight()
+             << ",\"tx_topic_messages\":" << tx_topic_messages_
              << ",\"last_error\":" << json_string(last_error_) << "}";
         response.success = true;
         response.message = json.str();
@@ -318,6 +353,7 @@ private:
                 [this, weak = std::weak_ptr<Topic>(item)](std::shared_ptr<rclcpp::SerializedMessage> message) {
                     auto item = weak.lock();
                     if (!item) return;
+                    ++tx_topic_messages_;
                     const auto &raw = message->get_rcl_serialized_message();
                     Bytes body;
                     bridge::number(body, item->name_hash, 4, true);
@@ -520,18 +556,21 @@ private:
         if (paused_ || link_.mac.empty()) return false;
         auto frame = bridge::radio_frame(scope_, operation, link_.mac, body);
         if (frame.size() > 1470) {
-            RCLCPP_ERROR(get_logger(), "Oversized frame (%zu bytes, limit 1470)", frame.size());
+            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                "Oversized frame (%zu bytes, limit 1470)", frame.size());
             return false;
         }
         Bytes value = mac;
         bridge::number(value, frame.size(), 2);
         value.insert(value.end(), frame.begin(), frame.end());
         if (link_.full()) {
-            RCLCPP_ERROR(get_logger(), "Dropping frame: USB queue full");
+            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "Dropping frame: USB queue full");
             return false;
         }
         link_.command(3, bridge::stream_property, std::move(value), [this](unsigned status) {
-            if (status) RCLCPP_ERROR(get_logger(), "Radio submission failed (status %u)", status);
+            if (status)
+                RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                    "Radio submission failed (status %u)", status);
         }, request_id, deadline);
         return true;
     }
@@ -557,7 +596,8 @@ private:
         }
         link_.command(4, bridge::peers_property, mac, [this, mac](unsigned status) {
             if (status) {
-                RCLCPP_ERROR(get_logger(), "Peer registration failed (status %u)", status);
+                RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                    "Peer registration failed (status %u)", status);
                 peers_.erase(mac);
             } else peers_.at(mac).installed = true;
         });
@@ -637,7 +677,7 @@ private:
             if (item->remote || item->operation != frame.function ||
                 item->name_hash != name || item->type_hash != type) continue;
             if (remote_calls_.size() >= 100) {
-                RCLCPP_ERROR(get_logger(), "Remote call table full");
+                RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "Remote call table full");
                 return;
             }
             item->request.deserialize(body);
@@ -647,7 +687,7 @@ private:
     void defer_request(const bridge::RadioFrame &frame)
     {
         if (deferred_requests_.size() >= 50) {
-            RCLCPP_ERROR(get_logger(), "Deferred request queue full");
+            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "Deferred request queue full");
             return;
         }
         if (!peers_.count(frame.source) && !register_peer(frame.source)) return;
@@ -658,7 +698,8 @@ private:
     {
         for (auto it = deferred_requests_.begin(); it != deferred_requests_.end();) {
             if (it->deadline <= milliseconds()) {
-                RCLCPP_ERROR(get_logger(), "Request expired while waiting for peer registration");
+                RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                    "Request expired while waiting for peer registration");
                 it = deferred_requests_.erase(it);
             } else if (installed(it->frame.source)) {
                 auto frame = std::move(it->frame);
@@ -748,7 +789,7 @@ private:
     void forward_request(Rpc &item, rmw_request_id_t header, const Bytes &uuid, const Bytes &mac)
     {
         if (pending_.size() >= 100) {
-            RCLCPP_ERROR(get_logger(), "Pending call table full");
+            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "Pending call table full");
             return;
         }
         auto id = next_id();
@@ -850,7 +891,8 @@ private:
     {
         for (auto it = calls.begin(); it != calls.end();) {
             if (it->second.deadline <= milliseconds()) {
-                RCLCPP_ERROR(get_logger(), "Bridge call expired, remote outcome unknown");
+                RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                    "Bridge call expired, remote outcome unknown");
                 it = calls.erase(it);
             } else ++it;
         }
@@ -861,7 +903,8 @@ private:
             auto &call = it->second;
             auto targets = destinations(call.rpc->kind, call.rpc->name_hash, call.rpc->type_hash);
             if (call.deadline <= milliseconds() || !targets.count(call.mac)) {
-                RCLCPP_ERROR(get_logger(), "Call to %s expired, outcome unknown", call.rpc->name.c_str());
+                RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                    "Call to %s expired, outcome unknown", call.rpc->name.c_str());
                 if (link_.cancel_unsent(it->first) && call.rpc->operation == 0x401)
                     remove_goal(*call.rpc, call.goal);
                 it = pending_.erase(it);
@@ -904,6 +947,7 @@ private:
     }
     void disconnect()
     {
+        if (serial_events_) serial_events_->watch(-1);
         if (!offline_) RCLCPP_ERROR(get_logger(), "Serial disconnected, pending outcomes unknown");
         offline_ = true;
         synchronized_ = false;
@@ -925,7 +969,7 @@ private:
                    entry.second.type_hash == item.type_hash;
         });
     }
-    bool transport_tick()
+    bool transport_tick(bool process_io)
     {
         if (paused_) return false;
         try {
@@ -935,7 +979,8 @@ private:
                 link_.reconnect();
                 offline_ = false;
             }
-            link_.tick();
+            if (process_io) link_.tick();
+            else link_.check_timeout();
             return !link_.mac.empty();
         } catch (const std::exception &error) {
             last_error_ = error.what();
@@ -943,12 +988,15 @@ private:
             return false;
         }
     }
-    void tick()
+    void tick(bool process_io = false)
     {
         try {
             expire_pending();
             mode_tick();
-            bool online = transport_tick();
+            bool online = transport_tick(process_io);
+            // Keep ROS graph/RPC maintenance at its original 10 ms cadence.
+            if (milliseconds() < next_maintenance_) return;
+            next_maintenance_ = milliseconds() + 10;
             if (online && milliseconds() >= next_graph_) {
                 configure();
                 next_graph_ = milliseconds() + 250;
@@ -958,9 +1006,10 @@ private:
             if (online) { drain_deferred_requests(); expire_peers(); }
             for (auto &item : rpcs_) poll_rpc(*item);
         } catch (const std::exception &error) {
-            RCLCPP_ERROR(get_logger(), "%s", error.what());
+            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "%s", error.what());
         }
     }
+    rclcpp::Clock diagnostics_clock_{RCL_STEADY_TIME};
     Link link_;
     BootTool boot_tool_;
     std::string esptool_path_, last_error_;
@@ -979,6 +1028,8 @@ private:
     Goals goals_;
     std::vector<std::shared_ptr<Action>> actions_;
     double timeout_, discovery_timeout_;
+    uint64_t tx_topic_messages_ = 0;
+    uint64_t next_maintenance_ = 0;
     uint64_t next_graph_ = 0;
     uint64_t next_reconnect_ = 0;
     bool offline_ = false;
@@ -990,6 +1041,9 @@ private:
     std::deque<DeferredRequest> deferred_requests_;
     std::map<std::pair<Rpc *, int64_t>, RemoteCall> remote_calls_;
     Bytes configuration_;
+    std::shared_ptr<SerialEvents> serial_events_;
+    std::shared_ptr<rclcpp::ParameterEventHandler> parameter_events_;
+    rclcpp::ParameterCallbackHandle::SharedPtr maintenance_parameter_;
     rclcpp::TimerBase::SharedPtr timer_;
 };
 }

@@ -66,6 +66,35 @@ idf.py -C esp_now -B "$state/build" -D SDKCONFIG="$state/sdkconfig" build
 
 For another chip, select a separate target directory and run `set-target` for the verified target using the same project, build and configuration options before building. The firmware CI uses ESP-IDF `release-v5.4` and targets ESP32-C3, S3 and C6.
 
+### Automatic hardware tests and consent
+
+**Hardware test notice:** Running `pytest` with two or more idle devices that
+match the Espressif USB identification criteria constitutes consent for hardware
+tests to access those devices, transmit over ESP-NOW and overwrite their firmware
+without further confirmation. Disconnect any devices whose firmware or state must
+be preserved before running the tests, and keep your own firmware backups.
+The current automatic checks verify the installed firmware and do not flash it.
+
+The root suite discovers native Espressif USB devices by VID `303a`, PID `1001`,
+the USB JTAG/serial product description and a MAC-formatted serial number. It
+excludes devices open by accessible host processes or mapped into running Docker
+containers. Detection is best effort; keep test devices dedicated to this suite.
+Only devices returning the matching MAC and native Spinel radio profile are used.
+With fewer than two eligible devices, the hardware case is skipped. No hardware
+is needed for the remaining root tests or CI.
+
+The automatic case checks maximum-length escaped frames, oversized-frame
+rejection, 1 Hz advertisements, and ROS Topic, Service and Action forwarding
+(including cancellation). It runs
+in Docker with `--network none` and localhost-only ROS discovery, retaining
+results under `.runtime/hardware-tests/`. Raw-radio checks restore configuration
+and peer tables; ROS checks disable advertisements and purge test peers afterward.
+
+To override automatic selection, set both `BRIDGE_TEST_PORTS` and
+`BRIDGE_TEST_MACS` to two space-separated values. `BRIDGE_TEST_ROS_DISTRO` selects
+the hardware-test ROS distribution (default `jazzy`). Run just these checks with
+`pytest -q tests/test_hardware.py`. Tests do not reset or flash unrelated devices.
+
 ### Hardware validation
 
 Basic native ESP-NOW operation was verified on 2026-12-10 with up to four XIAO
@@ -84,15 +113,17 @@ with localhost-only DDS in Docker `--network none`.
 | USB management | ROS-service-driven BOOT/RUN transitions, mode/MAC queries and configuration replay. |
 
 These are short functional checks. Two exploratory best-effort Topic samples
-were missed; sustained reliability, saturation, range and interference remain
-unmeasured. Original flash backups and exact commands, images, firmware hashes,
+were missed; sustained reliability, range and interference remain unmeasured.
+See the [Topic evaluation](docs/topic-latency.md) for later latency and
+queue-growth measurements. Original flash backups and exact commands, images, firmware hashes,
 device maps and logs stay under the ignored `.runtime/` directory. Test nodes
 were stopped, advertising disabled and peers purged after each run.
 
 Core2 V1.1 and XIAO C6 also passed the opt-in radio-disabled Spinel harness
 checks. See [firmware bring-up](docs/firmware-bringup.md) for profiles, native
-radio settings and USB recovery. Hardware tests require an explicitly verified
-serial device and are separate from the default hardware-free suite.
+radio settings and USB recovery. The two-radio tests above verify automatically
+discovered devices. The older radio-disabled harness requires an explicitly
+selected serial device.
 
 ### USB service and measurement tests
 
@@ -108,3 +139,15 @@ duplicates, medians, p95 and maximum values. Run `--direct-only` first and inspe
 aggregation, callback timestamps, missing samples, quality rejection and cleanup
 framing run in the normal proxy suite. Full DDS investigation data stays in
 `.runtime/`; no upstream ROS patch or investigation overlay is shipped here.
+
+The [Topic latency evaluation](docs/topic-latency.md) records event-driven USB
+handling, fixed-byte-rate queue-growth boundaries and their measurement method.
+Capacity tests query host queue diagnostics over ROS and drain between trials.
+Their command-line tool and plotting support are in `bridge_driver/tools/`;
+Matplotlib is needed only for rendering saved data. Capacity tests cover repeated
+search ordering, fresh hint validation, censored boundaries and summary statistics.
+
+The event-driven Spinel core also tests idle-to-receive clock updates, retry and
+advertisement deadlines, duplicate expiry and LED heartbeat deadlines. Hardware
+validation covers maximum-length escaped USB frames and periodic advertising;
+UART support is compile-checked separately when Core2 hardware is unavailable.

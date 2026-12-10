@@ -19,6 +19,7 @@ docker run -d --name "$right" --network "$network" "$image" sleep infinity >/dev
 # settings to every ROS process, including the detached server.
 ros=(bash /src/tests/ros-entrypoint.sh bash -c 'source /tmp/ws/install/setup.bash && exec "$@"' bash)
 suite=/src/bridge_driver/test
+docker exec "$left" ctest --test-dir /tmp/ws/build/bridge_driver --output-on-failure
 docker exec "$left" "${ros[@]}" python3 "$suite/peer_churn.py"
 docker exec "$left" "${ros[@]}" python3 -m pytest -q "$suite"
 left_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$left")

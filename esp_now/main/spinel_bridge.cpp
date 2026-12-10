@@ -4,10 +4,7 @@
 #if CONFIG_BRIDGE_ESP_NOW
 #include "radio_adapter.hpp"
 #endif
-#include "driver/uart.h"
-#if SOC_USB_SERIAL_JTAG_SUPPORTED
-#include "driver/usb_serial_jtag.h"
-#endif
+#include "serial_adapter.hpp"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
@@ -15,45 +12,6 @@
 #include "freertos/task.h"
 
 namespace {
-void serial_init()
-{
-#if SOC_USB_SERIAL_JTAG_SUPPORTED
-    auto config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-    config.rx_buffer_size = 4096;
-    config.tx_buffer_size = 4096;
-    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&config));
-#else
-    uart_config_t config{};
-    config.baud_rate = 115200;
-    config.data_bits = UART_DATA_8_BITS;
-    config.parity = UART_PARITY_DISABLE;
-    config.stop_bits = UART_STOP_BITS_1;
-    config.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
-    config.source_clk = UART_SCLK_DEFAULT;
-    ESP_ERROR_CHECK(uart_param_config(UART_NUM_0, &config));
-    ESP_ERROR_CHECK(uart_set_pin(UART_NUM_0, 1, 3, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
-    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 4096, 0, 0, nullptr, 0));
-#endif
-}
-
-int serial_read(uint8_t *data, size_t size)
-{
-#if SOC_USB_SERIAL_JTAG_SUPPORTED
-    return usb_serial_jtag_read_bytes(data, size, 0);
-#else
-    return uart_read_bytes(UART_NUM_0, data, size, 0);
-#endif
-}
-
-int serial_write(const uint8_t *data, size_t size)
-{
-#if SOC_USB_SERIAL_JTAG_SUPPORTED
-    return usb_serial_jtag_write_bytes(data, size, 0);
-#else
-    return uart_tx_chars(UART_NUM_0, reinterpret_cast<const char *>(data), size);
-#endif
-}
-
 #if CONFIG_BRIDGE_ESP_NOW
 RadioAdapter radio;
 constexpr bool radio_enabled = true;
@@ -86,34 +44,59 @@ public:
     void run()
     {
         for (;;) {
-            uint8_t bytes[256];
-            auto count = serial_read(bytes, sizeof(bytes));
-            for (int i = 0; i < count; ++i)
-                decoder_.accept(bytes[i], [this](const auto &data) { core_.usb(data); });
+            core_.update_time(esp_timer_get_time() / 1000);
+            read_input();
 #if CONFIG_BRIDGE_ESP_NOW
             radio.poll(core_);
 #endif
             const auto now_ms = esp_timer_get_time() / 1000;
             core_.tick(now_ms);
-            write_output();
+            bool progress = write_output();
             status_led_update(now_ms);
-            vTaskDelay(1);
+            wait(progress);
         }
     }
 private:
+    void read_input()
+    {
+        uint8_t bytes[1024];
+        for (unsigned batch = 0; batch < 4; ++batch) {
+            auto count = serial_read(bytes, sizeof(bytes));
+            if (count <= 0) break;
+            for (int i = 0; i < count; ++i)
+                decoder_.accept(bytes[i], [this](const auto &data) { core_.usb(data); });
+        }
+    }
+    void wait(bool output_progress)
+    {
+        if (serial_read_ready() || (output_progress && !output_.empty())) return;
+        auto deadline = std::min(core_.next_deadline(), status_led_deadline());
+#if CONFIG_BRIDGE_ESP_NOW
+        if (radio.has_events()) return;
+        deadline = std::min(deadline, radio.next_deadline());
+#endif
+        const auto now = uint64_t(esp_timer_get_time() / 1000);
+        TickType_t ticks = portMAX_DELAY;
+        if (deadline != UINT64_MAX) {
+            if (deadline <= now) return;
+            ticks = std::max(TickType_t(1), pdMS_TO_TICKS(deadline - now));
+        }
+        ulTaskNotifyTake(pdTRUE, ticks);
+    }
     bool output(const bridge::Bytes &data)
     {
         if (output_.size() >= 32) return false;
         output_.push_back(bridge::hdlc(data));
         return true;
     }
-    void write_output()
+    bool write_output()
     {
-        if (output_.empty()) return;
+        if (output_.empty()) return false;
         auto &frame = output_.front();
         auto count = serial_write(frame.data() + offset_, frame.size() - offset_);
         if (count > 0) offset_ += count;
         if (offset_ == frame.size()) { output_.pop_front(); offset_ = 0; }
+        return count > 0;
     }
     bridge::HdlcDecoder decoder_;
     std::deque<bridge::Bytes> output_;
@@ -125,6 +108,7 @@ private:
 extern "C" void app_main()
 {
     esp_log_level_set("*", ESP_LOG_NONE);
+    bridge_task = xTaskGetCurrentTaskHandle();
     status_led_init();
     serial_init();
 #if CONFIG_BRIDGE_ESP_NOW

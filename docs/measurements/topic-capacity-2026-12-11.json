@@ -1,0 +1,316 @@
+{
+  "boundaries": [
+    {
+      "load_B_sec": 8000.0,
+      "repetition": 1,
+      "stable_hz": 365.9375,
+      "growing_hz": 368.125
+    },
+    {
+      "load_B_sec": 12000.0,
+      "repetition": 1,
+      "stable_hz": 355.0,
+      "growing_hz": 357.1875
+    },
+    {
+      "load_B_sec": 16000.0,
+      "repetition": 1,
+      "stable_hz": 317.5,
+      "growing_hz": 320.0
+    },
+    {
+      "load_B_sec": 20000.0,
+      "repetition": 1,
+      "stable_hz": 297.5,
+      "growing_hz": 300.0
+    },
+    {
+      "load_B_sec": 24000.0,
+      "repetition": 1,
+      "stable_hz": 282.5,
+      "growing_hz": 285.0
+    },
+    {
+      "load_B_sec": 28000.0,
+      "repetition": 1,
+      "stable_hz": 282.5,
+      "growing_hz": 285.0
+    },
+    {
+      "load_B_sec": 32000.0,
+      "repetition": 1,
+      "stable_hz": 250.0,
+      "growing_hz": 252.5
+    },
+    {
+      "load_B_sec": 36000.0,
+      "repetition": 1,
+      "stable_hz": 217.5,
+      "growing_hz": 220.0
+    },
+    {
+      "load_B_sec": 40000.0,
+      "repetition": 1,
+      "stable_hz": 202.5,
+      "growing_hz": 205.0
+    },
+    {
+      "load_B_sec": 40000.0,
+      "repetition": 2,
+      "stable_hz": 202.4765625,
+      "growing_hz": 203.75
+    },
+    {
+      "load_B_sec": 36000.0,
+      "repetition": 2,
+      "stable_hz": 211.9140625,
+      "growing_hz": 213.28125
+    },
+    {
+      "load_B_sec": 32000.0,
+      "repetition": 2,
+      "stable_hz": 244.96875,
+      "growing_hz": 246.5390625
+    },
+    {
+      "load_B_sec": 28000.0,
+      "repetition": 2,
+      "stable_hz": 266.071044921875,
+      "growing_hz": 267.345703125
+    },
+    {
+      "load_B_sec": 24000.0,
+      "repetition": 2,
+      "stable_hz": 290.84375,
+      "growing_hz": 292.6171875
+    },
+    {
+      "load_B_sec": 20000.0,
+      "repetition": 2,
+      "stable_hz": 304.3515625,
+      "growing_hz": 306.21875
+    },
+    {
+      "load_B_sec": 16000.0,
+      "repetition": 2,
+      "stable_hz": 328.7109375,
+      "growing_hz": 330.703125
+    },
+    {
+      "load_B_sec": 12000.0,
+      "repetition": 2,
+      "stable_hz": 353.1031188964844,
+      "growing_hz": 354.7027587890625
+    },
+    {
+      "load_B_sec": 8000.0,
+      "repetition": 2,
+      "stable_hz": 376.20703125,
+      "growing_hz": 378.5009765625
+    },
+    {
+      "load_B_sec": 8000.0,
+      "repetition": 3,
+      "stable_hz": 377.35400390625,
+      "growing_hz": 379.71246643066405
+    },
+    {
+      "load_B_sec": 12000.0,
+      "repetition": 3,
+      "stable_hz": 353.90293884277344,
+      "growing_hz": 356.1148322105408
+    },
+    {
+      "load_B_sec": 16000.0,
+      "repetition": 3,
+      "stable_hz": 337.94970703125,
+      "growing_hz": 340.0103759765625
+    },
+    {
+      "load_B_sec": 20000.0,
+      "repetition": 3,
+      "stable_hz": 309.101220703125,
+      "growing_hz": 311.0092529296875
+    },
+    {
+      "load_B_sec": 24000.0,
+      "repetition": 3,
+      "stable_hz": 291.73046875,
+      "growing_hz": 293.5537841796875
+    },
+    {
+      "load_B_sec": 28000.0,
+      "repetition": 3,
+      "stable_hz": 261.70759201049805,
+      "growing_hz": 263.37451934814453
+    },
+    {
+      "load_B_sec": 32000.0,
+      "repetition": 3,
+      "stable_hz": 244.2179443359375,
+      "growing_hz": 245.75390625
+    },
+    {
+      "load_B_sec": 36000.0,
+      "repetition": 3,
+      "stable_hz": 216.5838623046875,
+      "growing_hz": 217.91259765625
+    },
+    {
+      "load_B_sec": 40000.0,
+      "repetition": 3,
+      "stable_hz": 200.49502410888672,
+      "growing_hz": 202.3198699951172
+    },
+    {
+      "load_B_sec": 40000.0,
+      "repetition": 4,
+      "stable_hz": 202.66624359607695,
+      "growing_hz": 203.92504014015196
+    },
+    {
+      "load_B_sec": 36000.0,
+      "repetition": 4,
+      "stable_hz": 228.1106414794922,
+      "growing_hz": 229.89275586605072
+    },
+    {
+      "load_B_sec": 32000.0,
+      "repetition": 4,
+      "stable_hz": 246.51708732604982,
+      "growing_hz": 248.04824935913086
+    },
+    {
+      "load_B_sec": 28000.0,
+      "repetition": 4,
+      "stable_hz": 272.38634526729584,
+      "growing_hz": 274.0272268652916
+    },
+    {
+      "load_B_sec": 24000.0,
+      "repetition": 4,
+      "stable_hz": 296.30015304565427,
+      "growing_hz": 298.12916633605954
+    },
+    {
+      "load_B_sec": 20000.0,
+      "repetition": 4,
+      "stable_hz": 321.6823081970215,
+      "growing_hz": 323.620153427124
+    },
+    {
+      "load_B_sec": 16000.0,
+      "repetition": 4,
+      "stable_hz": 338.98004150390625,
+      "growing_hz": 341.0986667633057
+    },
+    {
+      "load_B_sec": 12000.0,
+      "repetition": 4,
+      "stable_hz": 355.0088855266571,
+      "growing_hz": 357.2276910611987
+    },
+    {
+      "load_B_sec": 8000.0,
+      "repetition": 4,
+      "stable_hz": 383.26490060806276,
+      "growing_hz": 385.63073332786564
+    },
+    {
+      "load_B_sec": 8000.0,
+      "repetition": 5,
+      "stable_hz": 384.4478169679642,
+      "growing_hz": 386.85061582401397
+    },
+    {
+      "load_B_sec": 12000.0,
+      "repetition": 5,
+      "stable_hz": 351.6668096902538,
+      "growing_hz": 353.89254899209084
+    },
+    {
+      "load_B_sec": 16000.0,
+      "repetition": 5,
+      "stable_hz": 329.41312431693075,
+      "growing_hz": 331.5383702802658
+    },
+    {
+      "load_B_sec": 20000.0,
+      "repetition": 5,
+      "stable_hz": 310.55180965662,
+      "growing_hz": 312.5683798491955
+    },
+    {
+      "load_B_sec": 24000.0,
+      "repetition": 5,
+      "stable_hz": 293.4994764447212,
+      "growing_hz": 295.3570680677891
+    },
+    {
+      "load_B_sec": 28000.0,
+      "repetition": 5,
+      "stable_hz": 262.3212031839648,
+      "growing_hz": 264.7757954025292
+    },
+    {
+      "load_B_sec": 32000.0,
+      "repetition": 5,
+      "stable_hz": 246.31672041937708,
+      "growing_hz": 248.53840064276753
+    },
+    {
+      "load_B_sec": 36000.0,
+      "repetition": 5,
+      "stable_hz": 223.27665620595218,
+      "growing_hz": 224.707916822657
+    },
+    {
+      "load_B_sec": 40000.0,
+      "repetition": 5,
+      "stable_hz": 199.4838485830873,
+      "growing_hz": 200.754446344763
+    }
+  ],
+  "resolution_hz": 2.5,
+  "duration": 8.0,
+  "minimum_growth": 1.0,
+  "repetitions": 5,
+  "complete": true,
+  "measurement": {
+    "date": "2026-12-11",
+    "time_zone": "Asia/Seoul",
+    "started_at_utc": "2026-12-10T15:14:43Z",
+    "finished_at_utc": "2026-12-10T16:09:44.354478+00:00",
+    "source_revision": "661a089fa98eaf5783e66656f4f63977f34ed363",
+    "board_model": "XIAO ESP32-C6",
+    "board_count": 2,
+    "setup": "Two USB-connected boards on one Linux host",
+    "firmware_application_sha256": "56d5654c02adeefd5a3a18a5d4ee1e9a19d17ad16563016dc6bcab69ca179099",
+    "ros_distribution": "jazzy",
+    "rmw": "rmw_fastrtps_cpp",
+    "docker_network": "none",
+    "ros_discovery_range": "LOCALHOST",
+    "radio_payload_limit_bytes": 1470,
+    "usb_read_buffer_bytes": 1024,
+    "freertos_hz": 1000,
+    "payload": "ASCII std_msgs/msg/String; offered byte rates exclude serialization and framing; 1 kB = 1000 bytes",
+    "clock": "time.monotonic on one Linux host",
+    "queue_sample_interval_seconds": 0.1,
+    "growth_minimum_net_commands": 5,
+    "overload_guard_commands": 100,
+    "marginal_trial_duration_seconds": 16,
+    "completed_searches": 45,
+    "completed_trials": 372,
+    "published_messages": 849492,
+    "received_messages": 849492,
+    "byte_rate_tolerance_percent": 2,
+    "quality_checks": [
+      "Offered byte rate within tolerance",
+      "All offered messages admitted by ROS ingress",
+      "Received count matches published count",
+      "Five bounded searches at every load",
+      "All frequency brackets at most 2.5 Hz",
+      "Advertisements disabled and peers purged after measurement"
+    ]
+  }
+}

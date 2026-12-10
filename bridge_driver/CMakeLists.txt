@@ -18,4 +18,9 @@ target_link_libraries(driver PRIVATE
   std_srvs::std_srvs__rosidl_typesupport_cpp
   action_msgs::action_msgs__rosidl_typesupport_cpp yaml-cpp ${CMAKE_DL_LIBS})
 install(TARGETS driver DESTINATION lib/${PROJECT_NAME})
+enable_testing()
+add_executable(link-test test/link.cpp)
+target_compile_features(link-test PRIVATE cxx_std_17)
+target_link_libraries(link-test PRIVATE util)
+add_test(NAME link COMMAND link-test)
 ament_package()

@@ -48,6 +48,7 @@ def arguments():
     parser.add_argument('--max-direct-p95-ms', type=float, default=10.0,
                         help='Reject baseline overhead metrics above this p95 limit')
     parser.add_argument('--domain', type=int, default=0)
+    parser.add_argument('--topic-only', action='store_true', help='Measure only Topic delivery')
     parser.add_argument('--topic-samples', type=int, default=200)
     parser.add_argument('--service-samples', type=int, default=100)
     parser.add_argument('--action-samples', type=int, default=30)
@@ -226,6 +227,12 @@ class Measurements:
     def record(self, route, metric, start, end, index, **extra):
         self.records.append(dict(route=route, metric=metric, start_ns=start,
                                  end_ns=end, index=index, warmup=index < 0, **extra))
+
+    def run(self, route, base):
+        groups = ('topics',) if self.args.topic_only else ('topics', 'services', 'actions')
+        for name in groups:
+            print('MEASURING', route, name, flush=True)
+            getattr(self, name)(route, base)
 
     def topics(self, route, base):
         publisher = self.node.create_publisher(String, base + '/state', 100)
@@ -520,9 +527,7 @@ def run_client(args):
             routes.append(('bridge', 'a'))
         for route, endpoint in routes:
             base = prefix + '/' + endpoint
-            for name in ('topics', 'services', 'actions'):
-                print('MEASURING', route, name, flush=True)
-                getattr(measurements, name)(route, base)
+            measurements.run(route, base)
         success = True
     finally:
         descriptors = [] if args.direct_only else hold_ports(args.ports)
