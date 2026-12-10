@@ -270,6 +270,19 @@ Unbounded searches remain in the raw output and in the attempted-search count.
 
 ### Repeated evaluation (2026-12-11)
 
+![Repeated Topic capacity thresholds with observed variation](measurements/topic-capacity-2026-12-11.png)
+
+Download the [search brackets](measurements/topic-capacity-2026-12-11.csv),
+[summary statistics](measurements/topic-capacity-2026-12-11-summary.csv) or
+[results and setup metadata](measurements/topic-capacity-2026-12-11.json).
+Regenerate the committed figure with Matplotlib installed:
+
+```bash
+python3 bridge_driver/tools/measure_topic_capacity.py plot \
+  docs/measurements/topic-capacity-2026-12-11.json \
+  --output .runtime/topic-capacity.png
+```
+
 The same two XIAO C6 boards and event-driven firmware completed five searches
 per load in one driver session. All 45 searches were bounded. The 372 trials
 passed offered-byte-rate, ROS-ingress and delivery-count checks, with
