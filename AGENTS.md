@@ -4,20 +4,19 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 
 ## Project Overview
 
-- A communication system connecting ROS 2 and ESP-NOW, referred to as SwarmTalk in existing documentation.
-- The host uses ROS 2, with a legacy Python driver and a C++ development driver. The ESP32 firmware uses ESP-IDF and C++.
-- The basic data path is ROS 2 topics → serial communication → ESP32 → ESP-NOW.
+- The C++ ROS 2 driver bridges configured Topics, Services and Actions over USB to the ESP32. UDP-NOW exposes the same Spinel interface through a Linux PTY for hardware-free testing.
+- The legacy Python driver and default firmware profile use the byte-array protocol.
 
 ## Main Directories
 
 | Path | Purpose |
 | --- | --- |
-| `bridge_driver/` | Runtime-typed C++ ROS driver and isolated integration tests |
+| `bridge_driver/` | Runtime-typed C++ ROS driver, measurement tool and isolated integration tests |
+| `esp_now/common/` | Shared serial framing and Spinel network core |
+| `esp_now/main/` | ESP-IDF platform code and legacy firmware |
 | `udp_now/` | Linux PTY/UDP emulator and transport tests |
-| `communication/` | ROS 2 communication driver and serial processing |
-| `common_interface/` | ROS 2 interfaces, including `ByteArray.msg` |
-| `esp_now/` | ESP32 firmware; the current build source is `main/esp_comms.cpp` |
-| `.github/workflows/compile.yaml` | ESP-IDF builds and firmware artifacts |
+| `communication/`, `common_interface/` | Legacy Python driver and byte-array ROS interface |
+| `tests/` | Root pytest matrix used locally and in CI |
 
 ## Working Practices
 

@@ -16,10 +16,9 @@ Create `.runtime/` at the repository root for machine-specific YAML, device mapp
 
 ## Changing Communication Logic
 
-- Review both Python and ESP32 send/receive paths together.
+- For Spinel changes, review the C++ driver, shared network core and both platform adapters. Use the [USB protocol](docs/usb-protocol.md) and [radio protocol](docs/discovery.md) as references.
 - Check frame delimiters, escaping, lengths, byte order, and structure layout.
-- `common_interface/msg/ByteArray.msg` has a limit of 1490 bytes. Distinguish this from wireless buffer limits.
-- ROS 2 topics are `/communication/broadcast` for outgoing data and `/communication/message` for incoming data.
+- For the legacy Python driver and firmware, check both send and receive paths. The `ByteArray` interface accepts up to 1,490 bytes. Its topics are `/communication/broadcast` for outgoing data and `/communication/message` for incoming data.
 - Explain downstream effects when changing topic names, message types, parameters, or wire formats.
 - For wire format changes, document which host and firmware versions can communicate and how users should upgrade.
 

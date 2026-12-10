@@ -1,26 +1,48 @@
 # UDP-NOW emulator design
 
-The [development baseline](../udp_now/README.md) implements the current firmware byte-array transport and an opt-in shared Spinel network core. ROS proxy integration and the remaining platform behavior below are tracked in the baseline README.
+Run one Linux UDP-NOW process per virtual ESP32. The driver connects to its
+raw pseudoterminal (PTY) for both serial directions. Closing the emulator
+exercises the driver's serial disconnect and recovery path. See the
+[configuration example](../udp_now/README.md#start-an-emulator).
 
-Run one Linux UDP-NOW process per virtual ESP32, alongside its driver. Allocate a raw pseudoterminal (PTY), report the slave device path for the driver's explicit serial port, and use the master end for the same [Spinel profile](usb-protocol.md) as the firmware. Both serial directions use that single device. Closing the emulator exercises the driver's serial disconnect path.
+## Transport modes
 
-Each UDP payload contains one complete [ESP-NOW application frame](discovery.md#provisional-wire-format), including the original sender MAC and CRC. Keep HDLC framing on the PTY. Compile the same C++ application sources into the ESP-IDF firmware and the Linux UDP-NOW executable. The shared code owns Spinel/HDLC processing, radio frame encoding and validation, advertisement scheduling, logical peer state, queue policy, ACKs, retries and duplicate suppression.
+| Mode | PTY | UDP datagram |
+| --- | --- | --- |
+| Spinel | [Spinel over HDLC-Lite](usb-protocol.md) | One complete [ESP-NOW application frame](discovery.md#provisional-wire-format), including sender MAC and CRC |
+| Legacy (default) | Shared byte-array serial codec | One unchanged broadcast payload, up to 1,490 bytes |
 
-Select platform I/O at build time. The ESP32 adapter handles USB, ESP-NOW peer operations and radio callbacks. The Linux adapter handles the PTY, UDP endpoints and broadcast fan-out. Both supply received bytes, radio events and monotonic time to the shared code. Keep platform-specific headers and conditional compilation at this boundary. A protocol change is implemented once and exercised through both builds.
+The Spinel network core implements framing, advertisement scheduling, logical
+peer state, queue policy, ACKs, retries and duplicate suppression on Linux and
+ESP32. The platform adapter supplies serial I/O, radio events and monotonic
+time. The emulator reports synthetic RSSI of −40 dBm. It does not simulate
+RF channel isolation, interference, loss or hardware timing.
 
-Proposed emulator startup YAML for node A:
+## Endpoint routing
 
-```yaml
-mac: "02:00:00:00:00:01"
-bind: "127.0.0.1:47001"
-peers: ["127.0.0.1:47002", "127.0.0.1:47003"]
-```
+Only datagrams from an exact configured IPv4 address and port are accepted.
+Peer entries must be distinct and exclude the local endpoint. Broadcast fans
+out from the bound socket to every listed peer. In Spinel mode, any valid radio
+frame from a configured endpoint teaches the emulator the source MAC's return
+address. This lets it send an ACK and reply even when the first frame is a
+Service or Action request and the sender's first advertisement is still pending.
+Unicast uses the learned endpoint. A successful UDP send indicates local
+submission. Reliable exchanges still require a peer ACK.
 
-For a broadcast, send the same frame once from the bound socket to each configured remote endpoint. This list models radio reachability. Learn a sender MAC's return endpoint from a valid advertisement received from a listed endpoint. For ordinary unicast, require a registered radio peer and send only to its mapped endpoint. A successful UDP send reports local submission. Radio acknowledgment still requires an ACK frame from the peer.
+## Spinel implementation limits
 
-For integration tests, run one driver/emulator pair per container on a Docker internal network with localhost-only ROS discovery and a common domain ID. Check that both peers receive A's advertisement, that a topic subscribed to only by B reaches B alone, and that a Service request receives the expected ACK and response. Compare UDP payloads with firmware frame fixtures byte for byte. See the [isolation and loop checks](../TEST.md).
+The scheduler rotates through the configured descriptors, sending up to 29 per
+advertisement to fit a 1,470-byte radio frame. See the [Spinel properties](usb-protocol.md#properties)
+for USB field layouts and the [radio format](discovery.md#provisional-wire-format)
+for wireless frames.
 
-The emulator learns a MAC-to-UDP return endpoint from every valid frame sent
-by a configured peer. A first Service/Action request can therefore receive its
-ACK and reply before that sender's advertisement arrives. The ROS driver queues
-requests until native/core peer registration completes.
+The emulator supports 20 registered peers, 50 outstanding transmissions and 100
+duplicate records. Admission closes above 80% duplicate occupancy. Reliable
+transmissions have four total attempts at 100 ms intervals and two seconds of
+duplicate retention. The scheduler serves due advertisements, then ACKs, then
+ordinary data, with at most four reliable frames before waiting best-effort
+data. Paged configuration transfer and the USB session handshake remain open.
+
+The [test suite](../TEST.md#local-validation) exercises legacy broadcast,
+Spinel transport and ROS proxy behavior in Docker. Physical validation is
+recorded in the [hardware results](../TEST.md#hardware-validation).

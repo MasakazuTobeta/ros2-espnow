@@ -9,7 +9,7 @@ Use Docker by default for experiments. Start with the [container example](docs/d
 Run ROS 2 tests with localhost-only discovery, including CLI tools. On Humble,
 set `ROS_LOCALHOST_ONLY=1`. On Iron and later, unset `ROS_LOCALHOST_ONLY` and set
 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`. Unset `ROS_STATIC_PEERS` for these
-DDS-based tests. The proxy test image applies this policy in its entrypoint.
+DDS-based tests. The transport and proxy suites apply this policy through their shared ROS test entrypoint.
 In Docker, run local test nodes in the same container with `--network none`.
 
 If a test requires discovery across containers or hosts, enable it only on an isolated test network. For containers, use a dedicated Docker internal network with only the test participants attached. For multiple hosts, use a dedicated network with no route to the shared LAN. A separate ROS domain ID alone does not isolate the network.
