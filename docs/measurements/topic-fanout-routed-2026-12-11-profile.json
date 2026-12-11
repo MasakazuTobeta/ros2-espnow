@@ -1,0 +1,58 @@
+{
+  "source_commit": "bd6444fdf727ac9ff09c77f7982874d3d733139b",
+  "source_dirty": true,
+  "source_sha256": {
+    "bridge_driver/src/driver.cpp": "ac811caa6ad8f9baa20d8ad5ae0da074317611d73c6a12cf89040eeb0385093c",
+    "bridge_driver/src/link.hpp": "2b699cddd6274608e1e5573aa118f9e6a58958a9167330b687806c30c2dd450a",
+    "esp_now/common/network_core.hpp": "108ac29ae7c6cd7ab9c43eff368029704fbc59d0e170092b04b91507cb23cf2b",
+    "esp_now/common/discovery.hpp": "3a44e3dc4e26f0ba3f62721d0645cedfab86e00aa4c4c1d1966f9a0a83a386d5",
+    "esp_now/common/radio.hpp": "49b1fec7186b365612d705c70627408bf3027506592cfc5c859a647c79bc4fb6",
+    "bridge_driver/tools/measure_topic_fanout.py": "d40a5ca880b38ecd6cba0737b571699efac3b6b4b009837c17d88587cca87dd9",
+    "bridge_driver/tools/topic_fanout.py": "819b0b6e918e5cd2011d10b4f21f720c7954c29b58eb4c8804d0c49e00108118",
+    "bridge_driver/tools/measure_latency.py": "d6628b41acbf21cb6eaace5b5d136f61f780e36cae5d6f197c25cee2785ee799",
+    "bridge_driver/tools/measure_topic_capacity.py": "2ffe9fb4638c5eb57d7e912fe681c0ed15261985423d21b2d837f7a4d8c614b8",
+    "bridge_driver/tools/spinel_cleanup.py": "6b4a18d693a218848af15bc3444bf31defd998f477e015062b9d2a6136b9d3b3"
+  },
+  "image_id": "sha256:7a5b784aa9d8158c6b7eedca33b3b01e84a2a63c48d76fa1d2cfa021601a6ab4",
+  "firmware_sha256": "4add5b0821a32751c50d7cfe77a5201ede37810efedd81b5da52562061008dd0",
+  "sdkconfig_sha256": "025f574271dea61e20d56df4bb480ded5fa6a5fffd5829d895ad2f11dcb0abb9",
+  "source_roles": "ESP owns discovery, leases, peer registration and routing; driver submits handle zero for Topics",
+  "profiles": [
+    "64:20:160",
+    "1024:5:40"
+  ],
+  "receiver_counts": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "repetitions": 3,
+  "driver_sha256": "67e03c6b9f8e351415a55742383c8a9734fdb45ca6be1f33db4ef94764181e87",
+  "publisher_mac": "10:bd:a3:b0:7c:88",
+  "receiver_macs": [
+    "10:bd:a3:b0:71:88",
+    "10:bd:a3:b1:5c:e8",
+    "10:bd:a3:b0:28:94",
+    "10:bd:a3:b1:50:08",
+    "10:bd:a3:ad:bf:fc"
+  ],
+  "date": "2026-12-11",
+  "ros_distro": "jazzy",
+  "clock": "time.monotonic_ns; shared Linux host",
+  "network": "Docker --network none; ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST; ROS_STATIC_PEERS unset",
+  "validation": {
+    "complete": true,
+    "missing_deliveries": 0,
+    "duplicate_deliveries": 0,
+    "invalid_trials": 0,
+    "baseline_limit_exceeded": 0,
+    "retained_bridge_deliveries": 9000,
+    "maximum_direct_p95_ms": 0.486301,
+    "source_queue_max": 0
+  },
+  "analysis_tool_sha256": "92b53fdbdbac9c2471f0075acace0ccd09ed86f11936cdde2a81587d3a597746",
+  "baseline": "topic-fanout-2026-12-11-profile.json",
+  "comparison_note": "Sequential before/after firmware and driver revisions; this is not an isolated measurement of radio versus USB time"
+}

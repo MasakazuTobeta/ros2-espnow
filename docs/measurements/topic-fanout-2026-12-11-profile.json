@@ -1,0 +1,52 @@
+{
+  "source_commit": "bd6444fdf727ac9ff09c77f7982874d3d733139b",
+  "source_dirty": true,
+  "image_id": "sha256:585116f6586dbe96c04378b4ae9a2c089ad7ad1147341351fd5128545a45931e",
+  "firmware_sha256": "5870f7a9805aa18d661b7085d700054864a768055cb4cc4ffa6bb620e8c447bf",
+  "driver_sha256": "4956c0d00658f7b77989b580a816e51c8c6923f6e8c9037e494a1588c10db3eb",
+  "date": "2026-12-11",
+  "ros_distro": "jazzy",
+  "boards": "Six XIAO ESP32-C6 boards; identical firmware verified with esptool verify_flash",
+  "publisher_mac": "10:bd:a3:b0:7c:88",
+  "receiver_macs": [
+    "10:bd:a3:b0:71:88",
+    "10:bd:a3:b1:5c:e8",
+    "10:bd:a3:b0:28:94",
+    "10:bd:a3:b1:50:08",
+    "10:bd:a3:ad:bf:fc"
+  ],
+  "acquisition_tool_sha256": {
+    "bridge_driver/tools/measure_topic_fanout.py": "2c6440a2e86da1640f4f3c0c781e1a86ae2e274cbda2df41b5b54c103e72fb07",
+    "bridge_driver/tools/topic_fanout.py": "6a713475a886aaf583f6e86a960c7df25fa88d33430a38ce224b2990707ae069"
+  },
+  "analysis_tool_sha256": "819b0b6e918e5cd2011d10b4f21f720c7954c29b58eb4c8804d0c49e00108118",
+  "profiles": [
+    "64:20:160",
+    "1024:5:40"
+  ],
+  "profile_format": "String data bytes:frequency Hz:retained publishes per batch",
+  "receiver_counts": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "repetitions": 3,
+  "warmup_publishes_per_batch": 5,
+  "clock": "time.monotonic_ns; same Linux host; immediately before Publish to subscription callback",
+  "network": "Docker --network none; ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST; ROS_STATIC_PEERS unset",
+  "aggregation": "Median of run medians; median of run p95; shading spans observed run medians, not a confidence interval",
+  "acquisition_snapshots": "Preserved locally under ignored .runtime/topic-fanout/measurement-source/",
+  "validation": {
+    "complete": true,
+    "missing_deliveries": 0,
+    "duplicate_deliveries": 0,
+    "invalid_trials": 0,
+    "baseline_limit_exceeded": 0,
+    "retained_bridge_deliveries": 9000,
+    "maximum_direct_p95_ms": 0.524539,
+    "source_queue_max": 4,
+    "plot_sha256": "ef1eef1c8cb6980f720addf1fc9fa904a327ea0c2eded98bad5d6f2b1942fbb6"
+  }
+}

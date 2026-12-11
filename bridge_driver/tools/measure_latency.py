@@ -123,7 +123,7 @@ class Runtime:
         self.thread.join(timeout=5)
         self.executor.shutdown()
         self.node.destroy_node()
-        if self.owns_context:
+        if self.owns_context and rclpy.ok():
             rclpy.shutdown()
 
 

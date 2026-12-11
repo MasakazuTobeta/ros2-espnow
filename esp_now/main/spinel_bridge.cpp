@@ -40,6 +40,7 @@ public:
 #if CONFIG_BRIDGE_ESP_NOW
         core_.set_channel = [](uint8_t value) { return radio.channel(value); };
         core_.change_peer = [](const auto &peer, bool insert) { return radio.peer(peer, insert); };
+        core_.set_rate = [](auto value, const auto &peers) { return radio.rate(value, peers); };
 #endif
     }
 

@@ -55,9 +55,10 @@ struct Topic {
     rclcpp::GenericPublisher::SharedPtr publisher;
     rclcpp::GenericSubscription::SharedPtr subscription;
 };
-struct Peer {
+// Read-only NCP observations for ROS availability and exchange correlation.
+struct RemoteView {
     uint64_t expires = 0;
-    bool installed = false;
+    uint32_t handle = 0;
     std::map<std::string, uint64_t> routes;
 };
 struct Goal {
@@ -87,7 +88,6 @@ struct Pending {
     Bytes goal;
 };
 struct RemoteCall { Bytes id, mac; uint64_t deadline; Bytes goal; };
-struct DeferredRequest { bridge::RadioFrame frame; uint64_t deadline; };
 
 class Driver : public rclcpp::Node {
 public:
@@ -97,7 +97,8 @@ public:
         timeout_ = declare_parameter<double>("response_timeout_sec", 10.0) * 1000;
         discovery_timeout_ = declare_parameter<double>("discovery_timeout_sec", 5.0) * 1000;
         if (!std::isfinite(timeout_) || !std::isfinite(discovery_timeout_) ||
-            timeout_ <= 0 || discovery_timeout_ <= 0) throw std::runtime_error("Timeout must be positive");
+            timeout_ <= 0 || discovery_timeout_ < 1 || discovery_timeout_ > UINT32_MAX)
+            throw std::runtime_error("Timeout must be positive; discovery lease must fit u32 milliseconds");
         std::size_t domain;
         check(rcl_node_get_domain_id(get_node_base_interface()->get_rcl_node_handle(), &domain),
               "domain");
@@ -114,15 +115,29 @@ public:
             last_error_ = "Cannot open configured serial port";
         }
         setup_usb_services();
+        setup_radio_rate();
         link_.ready = [this]() {
             last_mac_ = link_.mac;
             profile_version_ = link_.profile_version;
             radio_payload_limit_ = link_.radio_payload_limit;
             peer_limit_ = link_.peer_limit;
             synchronized_ = false;
-            link_.command(3, bridge::peers_property);
-            configure();
+            routed_supported_ = false;
+            views_.clear();
+            purge_routes();
+            link_.command(2, bridge::routed_property, {}, [this](unsigned status) {
+                if (status) routed_supported_ = false;
+            });
+            Bytes discovery;
+            bridge::number(discovery, uint32_t(discovery_timeout_), 4);
+            discovery.push_back(1);
+            link_.command(3, bridge::discovery_property, discovery, [this](unsigned status) {
+                if (status) RCLCPP_ERROR(get_logger(), "ESP discovery configuration rejected; upgrade firmware");
+            });
+            configuration_.clear();
+            reset_radio_rate();
         };
+        link_.property_received = [this](uint32_t property, const Bytes &value) { property_received(property, value); };
         link_.incoming = [this](const Bytes &value) {
             try { receive(value); }
             catch (const std::exception &error) {
@@ -143,6 +158,79 @@ public:
         setup_maintenance_timer();
     }
 private:
+    void setup_radio_rate()
+    {
+        rcl_interfaces::msg::ParameterDescriptor descriptor;
+        descriptor.description = "Common broadcast/unicast PHY rate in kbps";
+        descriptor.additional_constraints = "250,500 (LR),1000,2000,5500,6000,9000,11000,12000,18000,24000";
+        rate_requested_ = declare_parameter<int64_t>("phy_rate_kbps", 1000, descriptor);
+        if (!bridge::valid_phy_rate(rate_requested_)) throw std::runtime_error("Invalid phy_rate_kbps");
+        rate_validator_ = add_on_set_parameters_callback([](const auto &parameters) {
+            rcl_interfaces::msg::SetParametersResult result;
+            result.successful = true;
+            for (const auto &parameter : parameters) {
+                if (parameter.get_name() != "phy_rate_kbps") continue;
+                if (parameter.get_type() != rclcpp::ParameterType::PARAMETER_INTEGER ||
+                    !bridge::valid_phy_rate(parameter.as_int())) {
+                    result.successful = false;
+                    result.reason = "phy_rate_kbps must be one of the documented discrete integer rates";
+                }
+            }
+            return result;
+        });
+    }
+    void reset_radio_rate()
+    {
+        rate_requested_ = get_parameter("phy_rate_kbps").as_int();
+        rate_applied_ = 0;
+        rate_pending_ = false;
+        rate_error_.clear();
+        rate_retry_ = 0;
+        rate_deadline_ = milliseconds() + 5000;
+        maintain_radio_rate();
+    }
+    void request_radio_rate()
+    {
+        auto requested = get_parameter("phy_rate_kbps").as_int();
+        if (requested == rate_requested_) return;
+        rate_requested_ = requested;
+        rate_error_.clear();
+        rate_retry_ = 0;
+        rate_deadline_ = milliseconds() + 5000;
+        maintain_radio_rate();
+    }
+    void maintain_radio_rate()
+    {
+        if (rate_pending_ || rate_applied_ == rate_requested_ || !rate_error_.empty()) return;
+        if (paused_ || offline_ || link_.mac.empty() || milliseconds() < rate_retry_) return;
+        if (milliseconds() >= rate_deadline_) { rate_error_ = "Radio rate application timed out"; return; }
+        Bytes value;
+        bridge::number(value, rate_requested_, 4);
+        const auto requested = rate_requested_;
+        link_.command(3, bridge::rate_property, value,
+            [this, requested](unsigned status) { radio_rate_completed(requested, status); }, {}, rate_deadline_);
+        rate_pending_ = true;
+    }
+    void radio_rate_completed(uint32_t requested, unsigned status)
+    {
+        rate_pending_ = false;
+        if (!status) rate_applied_ = requested;
+        if (requested != rate_requested_) { rate_retry_ = 0; return; }
+        if (!status) {
+            rate_error_.clear();
+            configure();
+        } else if (status == 12) rate_retry_ = milliseconds() + 50;
+        else {
+            rate_error_ = "ESP rejected PHY rate (status " + std::to_string(status) + "); upgrade firmware if unsupported";
+            RCLCPP_ERROR(get_logger(), "%s", rate_error_.c_str());
+        }
+    }
+    void purge_routes()
+    {
+        link_.command(3, bridge::routes_property, {}, [this](unsigned status) {
+            if (status) RCLCPP_ERROR(get_logger(), "NCP route purge rejected; upgrade firmware");
+        });
+    }
     using SetBootloader = std_srvs::srv::SetBool;
     using ConnectionState = std_srvs::srv::Trigger;
     void setup_service_events()
@@ -180,6 +268,8 @@ private:
         parameter_events_ = std::make_shared<rclcpp::ParameterEventHandler>(this);
         maintenance_parameter_ = parameter_events_->add_parameter_callback("maintenance_interval_us",
             [this](const rclcpp::Parameter &parameter) { set_maintenance_timer(parameter.as_int()); });
+        rate_parameter_ = parameter_events_->add_parameter_callback("phy_rate_kbps",
+            [this](const rclcpp::Parameter &) { request_radio_rate(); });
     }
     void set_maintenance_timer(int64_t interval)
     {
@@ -238,6 +328,11 @@ private:
              << ",\"tx_queue_capacity\":" << Link::queue_capacity
              << ",\"tx_inflight\":" << link_.in_flight()
              << ",\"tx_topic_messages\":" << tx_topic_messages_
+             << ",\"routed_sends_supported\":" << routed_supported_
+             << ",\"requested_phy_rate_kbps\":" << get_parameter("phy_rate_kbps").as_int()
+             << ",\"applied_phy_rate_kbps\":" << (rate_applied_ ? std::to_string(rate_applied_) : "null")
+             << ",\"phy_rate_pending\":" << rate_pending_
+             << ",\"phy_rate_error\":" << json_string(rate_error_)
              << ",\"last_error\":" << json_string(last_error_) << "}";
         response.success = true;
         response.message = json.str();
@@ -385,8 +480,7 @@ private:
                     bridge::number(body, item->name_hash, 4, true);
                     bridge::number(body, item->type_hash, 4, true);
                     body.insert(body.end(), raw.buffer, raw.buffer + raw.buffer_length);
-                    for (const auto &mac : destinations("topics", item->name_hash, item->type_hash))
-                        send(mac, 0x201, body);
+                    send_topic(body);
                 });
         }
         topics_.push_back(item);
@@ -536,13 +630,13 @@ private:
     {
         return kind + "/" + hexadecimal(name) + "/" + hexadecimal(type);
     }
-    std::set<Bytes> destinations(const std::string &kind, uint32_t name, uint32_t type)
+    std::set<Bytes> observed_servers(const std::string &kind, uint32_t name, uint32_t type)
     {
         std::set<Bytes> result;
         auto key = route_key(kind, name, type);
-        for (const auto &[mac, peer] : peers_) {
+        for (const auto &[mac, peer] : views_) {
             auto route = peer.routes.find(key);
-            if (peer.installed && route != peer.routes.end() && route->second > milliseconds())
+            if (peer.handle && route != peer.routes.end() && route->second > milliseconds())
                 result.insert(mac);
         }
         return result;
@@ -553,7 +647,7 @@ private:
         bridge::number(config, name, 4);
         bridge::number(config, type, 4);
     }
-    void configure()
+    Bytes advertisement_configuration()
     {
         Bytes config{1, channel_};
         bridge::number(config, scope_, 2);
@@ -564,6 +658,12 @@ private:
                 item->operation != 0x405)
                 descriptor(config, item->kind == "actions" ? 2 : 1,
                            item->name_hash, item->type_hash);
+        return config;
+    }
+    void configure()
+    {
+        if (rate_applied_ != rate_requested_) return;
+        auto config = advertisement_configuration();
         if (config != configuration_) {
             configuration_ = config;
             link_.command(3, bridge::advertise_property, config,
@@ -579,21 +679,47 @@ private:
     bool send(const Bytes &mac, uint16_t operation, const Bytes &body,
               const Bytes &request_id = {}, uint64_t deadline = 0)
     {
-        if (paused_ || link_.mac.empty()) return false;
+        auto frame = radio_bytes(operation, body);
+        return !frame.empty() && send_wire(mac, frame, request_id, deadline);
+    }
+    Bytes radio_bytes(uint16_t operation, const Bytes &body)
+    {
+        if (paused_ || link_.mac.empty() || rate_applied_ != get_parameter("phy_rate_kbps").as_int()) return {};
         auto frame = bridge::radio_frame(scope_, operation, link_.mac, body);
         if (frame.size() > 1470) {
             RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
                 "Oversized frame (%zu bytes, limit 1470)", frame.size());
+            return {};
+        }
+        return frame;
+    }
+    void send_topic(const Bytes &body)
+    {
+        auto frame = radio_bytes(0x201, body);
+        if (!frame.empty()) enqueue_routed(0, frame);
+    }
+    bool send_wire(const Bytes &mac, const Bytes &frame, const Bytes &request_id = {}, uint64_t deadline = 0)
+    {
+        auto view = views_.find(mac);
+        if (view == views_.end() || !view->second.handle) return false;
+        return enqueue_routed(view->second.handle, frame, request_id, deadline);
+    }
+    bool enqueue_routed(uint32_t handle, const Bytes &frame, const Bytes &request_id = {}, uint64_t deadline = 0)
+    {
+        if (!routed_supported_) {
+            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                "ESP-owned routing requires updated firmware/UDP-NOW");
             return false;
         }
-        Bytes value = mac;
-        bridge::number(value, frame.size(), 2);
-        value.insert(value.end(), frame.begin(), frame.end());
         if (link_.full()) {
             RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "Dropping frame: USB queue full");
             return false;
         }
-        link_.command(3, bridge::stream_property, std::move(value), [this](unsigned status) {
+        Bytes value;
+        bridge::number(value, handle, 4);
+        bridge::number(value, frame.size(), 2);
+        value.insert(value.end(), frame.begin(), frame.end());
+        link_.command(3, bridge::routed_property, std::move(value), [this](unsigned status) {
             if (status)
                 RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
                     "Radio submission failed (status %u)", status);
@@ -604,33 +730,16 @@ private:
     {
         auto data = YAML::Load(std::string(frame.payload.begin(), frame.payload.end()));
         std::vector<std::string> keys;
-        for (const std::string kind : {"topics", "services", "actions"}) {
+        for (const std::string kind : {"services", "actions"}) {
             for (const auto &entry : data[kind])
-                keys.push_back(kind + "/" + entry["name_hash"].as<std::string>() + "/" +
-                               entry["type_hash"].as<std::string>());
+                keys.push_back(kind + "/" + hexadecimal(std::stoul(entry["name_hash"].as<std::string>(), nullptr, 16)) + "/" +
+                               hexadecimal(std::stoul(entry["type_hash"].as<std::string>(), nullptr, 16)));
         }
-        if (!peers_.count(frame.source) && !register_peer(frame.source)) return;
-        auto &peer = peers_.at(frame.source);
+        auto &peer = views_.at(frame.source);
         peer.expires = milliseconds() + discovery_timeout_;
         for (const auto &key : keys) peer.routes[key] = peer.expires;
     }
-    bool register_peer(const Bytes &mac)
-    {
-        if (peers_.size() >= 20) {
-            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Unicast peer table full");
-            return false;
-        }
-        link_.command(4, bridge::peers_property, mac, [this, mac](unsigned status) {
-            if (status) {
-                RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
-                    "Peer registration failed (status %u)", status);
-                peers_.erase(mac);
-            } else peers_.at(mac).installed = true;
-        });
-        peers_.emplace(mac, Peer{});
-        return true;
-    }
-    void expire_peers()
+    void expire_views()
     {
         std::set<Bytes> busy;
         for (const auto &entry : pending_) busy.insert(entry.second.mac);
@@ -638,28 +747,88 @@ private:
         for (const auto &entry : goals_)
             if (entry.second.result.empty()) busy.insert(entry.second.mac);
         auto now = milliseconds();
-        for (auto it = peers_.begin(); it != peers_.end();) {
-            expire_routes(it->second, now);
-            if (it->second.installed && it->second.expires <= now && !busy.count(it->first)) {
-                link_.command(5, bridge::peers_property, it->first);
-                it = peers_.erase(it);
+        for (auto it = views_.begin(); it != views_.end();) {
+            expire_observed_routes(it->second, now);
+            if (it->second.handle && it->second.expires <= now && !busy.count(it->first)) {
+                it = views_.erase(it);
             } else ++it;
         }
     }
-    void expire_routes(Peer &peer, uint64_t now)
+    void expire_observed_routes(RemoteView &peer, uint64_t now)
     {
         for (auto it = peer.routes.begin(); it != peer.routes.end();) {
             if (it->second <= now) it = peer.routes.erase(it);
             else ++it;
         }
     }
-    void receive(const Bytes &value)
+    void property_received(uint32_t property, const Bytes &value)
     {
+        try {
+            if (property == bridge::routed_property && value.size() == 1) {
+                routed_supported_ = value.front() == 2;
+            } else if (property == bridge::routed_property) {
+                bridge::Reader reader(value);
+                auto handle = reader.number(4);
+                receive(reader.take(reader.remaining()), handle);
+            } else if (property == bridge::selected_property) selected(value);
+            else if (property == bridge::expired_property) context_expired(value);
+        } catch (const std::exception &error) {
+            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                "Discarding invalid NCP notification: %s", error.what());
+        }
+    }
+    void observe_peer(const Bytes &mac, uint32_t handle)
+    {
+        auto &view = views_[mac];
+        view.handle = handle;
+        view.expires = milliseconds() + discovery_timeout_;
+    }
+    void selected(const Bytes &value)
+    {
+        bridge::Reader reader(value);
+        auto id = reader.take(8);
+        auto mac = reader.take(6);
+        auto handle = reader.number(4);
+        auto operation = reader.number(2);
+        if (!handle || reader.remaining()) throw std::out_of_range("Selected route context");
+        auto found = pending_.find(id);
+        if (found == pending_.end() || found->second.rpc->operation != operation) return;
+        auto &call = found->second;
+        observe_peer(mac, handle);
+        call.mac = mac;
+        auto key = route_key(call.rpc->kind, call.rpc->name_hash, call.rpc->type_hash);
+        for (auto &entry : views_) entry.second.routes.erase(key);
+        views_.at(mac).routes[key] = milliseconds() + discovery_timeout_;
+        if (operation == 0x401)
+            goals_.at(goal_key(call.rpc->name_hash, call.rpc->type_hash, call.goal)).mac = mac;
+    }
+    void context_expired(const Bytes &value)
+    {
+        bridge::Reader reader(value);
+        auto handle = reader.number(4);
+        auto mac = reader.take(6);
+        if (reader.remaining()) throw std::out_of_range("Expired route context");
+        auto view = views_.find(mac);
+        if (view != views_.end() && view->second.handle == handle) views_.erase(view);
+    }
+    bool context_known(const Bytes &mac) const
+    {
+        auto view = views_.find(mac);
+        return view != views_.end() && view->second.handle;
+    }
+    void receive(const Bytes &value, uint32_t handle = 0)
+    {
+        if (!synchronized_ || !routed_supported_ || !handle) return;
         bridge::Reader reader(value);
         auto source = reader.take(6);
         reader.take(7);
         auto frame = bridge::parse_radio(reader.take(reader.number(2)));
         if (link_.mac.empty() || frame.scope != scope_ || source != frame.source) return;
+        observe_peer(source, handle);
+        dispatch_frame(frame);
+    }
+    void dispatch_frame(const bridge::RadioFrame &frame)
+    {
         if (frame.function == 0x101) { advertise_received(frame); return; }
         if (frame.function == 0x201) { topic_received(frame); return; }
         if (frame.function == 0x410 || frame.function == 0x411) {
@@ -671,11 +840,6 @@ private:
             return;
         }
         if (bridge::response_code(frame.function)) response_received(frame);
-    }
-    bool installed(const Bytes &mac) const
-    {
-        auto peer = peers_.find(mac);
-        return peer != peers_.end() && peer->second.installed;
     }
     void topic_received(const bridge::RadioFrame &frame)
     {
@@ -693,7 +857,6 @@ private:
     }
     void request_received(const bridge::RadioFrame &frame)
     {
-        if (!installed(frame.source)) { defer_request(frame); return; }
         bridge::Reader reader(frame.payload);
         auto id = reader.take(8);
         auto name = reader.number(4, true);
@@ -708,30 +871,6 @@ private:
             }
             item->request.deserialize(body);
             accept_request(*item, frame.source, id);
-        }
-    }
-    void defer_request(const bridge::RadioFrame &frame)
-    {
-        if (deferred_requests_.size() >= 50) {
-            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "Deferred request queue full");
-            return;
-        }
-        if (!peers_.count(frame.source) && !register_peer(frame.source)) return;
-        peers_.at(frame.source).expires = milliseconds() + discovery_timeout_;
-        deferred_requests_.push_back({frame, milliseconds() + uint64_t(timeout_)});
-    }
-    void drain_deferred_requests()
-    {
-        for (auto it = deferred_requests_.begin(); it != deferred_requests_.end();) {
-            if (it->deadline <= milliseconds()) {
-                RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
-                    "Request expired while waiting for peer registration");
-                it = deferred_requests_.erase(it);
-            } else if (installed(it->frame.source)) {
-                auto frame = std::move(it->frame);
-                it = deferred_requests_.erase(it);
-                request_received(frame);
-            } else ++it;
         }
     }
     void accept_request(Rpc &item, const Bytes &mac, const Bytes &id)
@@ -792,14 +931,14 @@ private:
     }
     void poll_local_request(Rpc &item)
     {
-        auto targets = destinations(item.kind, item.name_hash, item.type_hash);
+        auto targets = observed_servers(item.kind, item.name_hash, item.type_hash);
         availability(item, targets.size());
         rmw_request_id_t header;
         if (!item.take_request(header)) return;
         if (!admit(item, header, targets.size())) return;
         Bytes uuid;
         if (item.kind == "actions") uuid = item.request.uuid();
-        Bytes mac = targets.empty() ? Bytes{} : *targets.begin();
+        Bytes mac;
         if (item.kind == "actions" && !action_request(item, header, uuid, mac)) return;
         forward_request(item, header, uuid, mac);
     }
@@ -825,7 +964,10 @@ private:
         auto body = item.request.serialize();
         payload.insert(payload.end(), body.begin(), body.end());
         auto deadline = milliseconds() + uint64_t(timeout_);
-        if (send(mac, item.operation, payload, id, deadline)) {
+        auto frame = radio_bytes(item.operation, payload);
+        bool sent = !frame.empty() && (mac.empty() ? enqueue_routed(0, frame, id, deadline) :
+                                      send_wire(mac, frame, id, deadline));
+        if (sent) {
             pending_[id] = {&item, header, mac, deadline, uuid};
             if (item.operation == 0x401)
                 goals_[goal_key(item.name_hash, item.type_hash, uuid)] =
@@ -866,7 +1008,7 @@ private:
             return false;
         }
         mac = found->second.mac;
-        auto live = destinations("actions", item.name_hash, item.type_hash);
+        auto live = observed_servers("actions", item.name_hash, item.type_hash);
         return live.count(mac);
 
     }
@@ -927,8 +1069,7 @@ private:
     {
         for (auto it = pending_.begin(); it != pending_.end();) {
             auto &call = it->second;
-            auto targets = destinations(call.rpc->kind, call.rpc->name_hash, call.rpc->type_hash);
-            if (call.deadline <= milliseconds() || !targets.count(call.mac)) {
+            if (call.deadline <= milliseconds() || (!call.mac.empty() && !context_known(call.mac))) {
                 RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
                     "Call to %s expired, outcome unknown", call.rpc->name.c_str());
                 if (link_.cancel_unsent(it->first) && call.rpc->operation == 0x401)
@@ -955,9 +1096,9 @@ private:
     }
     bool goal_peer_live(const Goal &goal)
     {
-        if (goal.remote) return destinations("actions", goal.name_hash, goal.type_hash).count(goal.mac);
-        auto peer = peers_.find(goal.mac);
-        return peer != peers_.end() && peer->second.expires > milliseconds();
+        if (goal.remote) return observed_servers("actions", goal.name_hash, goal.type_hash).count(goal.mac);
+        auto peer = views_.find(goal.mac);
+        return peer != views_.end() && peer->second.expires > milliseconds();
     }
     void expire_goals()
     {
@@ -980,9 +1121,10 @@ private:
         }
         offline_ = true;
         synchronized_ = false;
-        peers_.clear();
+        rate_applied_ = 0;
+        rate_pending_ = false;
+        views_.clear();
         pending_.clear();
-        deferred_requests_.clear();
         remote_calls_.clear();
         configuration_.clear();
         for (auto it = goals_.begin(); it != goals_.end();) {
@@ -1023,6 +1165,7 @@ private:
             expire_pending();
             mode_tick();
             bool online = transport_tick(process_io);
+            if (online) maintain_radio_rate();
             // Keep ROS graph/RPC maintenance at its original 10 ms cadence.
             if (milliseconds() < next_maintenance_) return;
             next_maintenance_ = milliseconds() + 10;
@@ -1032,11 +1175,11 @@ private:
             }
             expire(remote_calls_);
             expire_goals();
-            if (online) { drain_deferred_requests(); expire_peers(); }
+            if (online) { expire_views(); }
             for (auto &item : rpcs_) {
                 if (item->kind != "services") poll_rpc(*item);
                 else if (item->remote)
-                    availability(*item, destinations(item->kind, item->name_hash, item->type_hash).size());
+                    availability(*item, observed_servers(item->kind, item->name_hash, item->type_hash).size());
             }
         } catch (const std::exception &error) {
             RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "%s", error.what());
@@ -1050,6 +1193,13 @@ private:
     Bytes last_mac_;
     uint16_t profile_version_ = 0, radio_payload_limit_ = 0, peer_limit_ = 0;
     bool paused_ = false, bootloader_ = false, synchronized_ = false;
+    bool routed_supported_ = false;
+    int64_t rate_requested_ = 1000;
+    uint32_t rate_applied_ = 0;
+    bool rate_pending_ = false;
+    uint64_t rate_retry_ = 0, rate_deadline_ = 0;
+    std::string rate_error_;
+    rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr rate_validator_;
     bool target_bootloader_ = false, tool_done_ = false;
     uint64_t mode_deadline_ = 0, mode_timeout_ = 10000;
     std::shared_ptr<rmw_request_id_t> mode_request_;
@@ -1070,15 +1220,15 @@ private:
 
     std::vector<std::shared_ptr<Topic>> topics_;
     std::vector<std::unique_ptr<Rpc>> rpcs_;
-    std::map<Bytes, Peer> peers_;
+    std::map<Bytes, RemoteView> views_;
     std::map<Bytes, Pending> pending_;
-    std::deque<DeferredRequest> deferred_requests_;
     std::map<std::pair<Rpc *, int64_t>, RemoteCall> remote_calls_;
     Bytes configuration_;
     std::shared_ptr<SerialEvents> serial_events_;
     std::shared_ptr<ServiceEvents> service_events_;
     std::shared_ptr<rclcpp::ParameterEventHandler> parameter_events_;
     rclcpp::ParameterCallbackHandle::SharedPtr maintenance_parameter_;
+    rclcpp::ParameterCallbackHandle::SharedPtr rate_parameter_;
     rclcpp::TimerBase::SharedPtr timer_;
 };
 }

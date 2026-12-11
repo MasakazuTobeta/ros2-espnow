@@ -6,7 +6,7 @@ UDP. In Spinel mode it runs the same network core as the native ESP-NOW firmware
 
 ## Start an emulator
 
-Build from the repository root with CMake and yaml-cpp installed:
+Build from the repository root with CMake, yaml-cpp and cJSON development packages installed (`libyaml-cpp-dev` and `libcjson-dev` on Ubuntu):
 
 ```bash
 cmake -S udp_now -B .runtime/udp-now/build

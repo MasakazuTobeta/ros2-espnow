@@ -171,6 +171,8 @@ void idle_deadlines()
     require(core.next_deadline() == 11000);
     core.radio_complete(true);
     core.update_time(11000);
+    require(core.next_deadline() == 14000);
+    core.update_time(14000);
     require(core.next_deadline() == UINT64_MAX);
 }
 

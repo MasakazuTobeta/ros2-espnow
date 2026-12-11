@@ -48,11 +48,18 @@ def until(predicate, node=None, timeout=3):
 
 
 class Radio(Device):
-    def handshake(self):
+    def handshake(self, routed=True, rate=1000):
         tid, _ = self.expect(2, 2000000, timeout=5)
         self.reply(tid, 6, 2000000, struct.pack('<H6sHH', 1, LOCAL, 1470, 20))
-        tid, _ = self.expect(3, 2000001)
-        self.reply(tid, 6, 2000001, b'')
+        tid, _ = self.expect(3, 2000009)
+        self.reply(tid, 6, 2000009, b'')
+        tid, _ = self.expect(2, 2000006)
+        self.reply(tid, 6, 2000006, b'\x02' if routed else b'\x01')
+        tid, options = self.expect(3, 2000007)
+        self.reply(tid, 6, 2000007, options)
+        tid, rate_bytes = self.expect(3, 2000012)
+        assert rate_bytes == struct.pack("<I", rate)
+        self.reply(tid, 6, 2000012, rate_bytes)
         tid, config_bytes = self.expect(3, 2000002)
         self.initial_server = len(config_bytes) > 4
         self.reply(tid, 6, 2000002, config_bytes)
@@ -60,22 +67,37 @@ class Radio(Device):
 
     def register(self, mac, advertisement):
         self.advertise(mac, advertisement)
-        tid, value = self.expect(4, 2000001)
-        assert value == mac
-        self.reply(tid, 7, 2000001, mac)
 
     def inject(self, mac, operation, payload):
         domain = os.getenv('ROS_DOMAIN_ID', '0')
         wire = radio(operation, mac, payload, crc(('ros2-espnow-' + domain).encode()))
-        self.reply(0, 6, 2000004, mac + LOCAL + bytes([216]) + struct.pack('<H', len(wire)) + wire)
+        value = struct.pack('<I', self.handle(mac)) + mac + LOCAL + bytes([216])
+        self.reply(0, 6, 2000006, value + struct.pack('<H', len(wire)) + wire)
+
+    def selected(self, operation, payload):
+        kind = 'services' if operation == 0x301 else 'actions'
+        name, typename = struct.unpack('>II', payload[8:16])
+        for mac, descriptor in self.descriptors.items():
+            for item in descriptor.get(kind, []):
+                if (item['name_hash'], item['type_hash']) == (f'{name:08x}', f'{typename:08x}'):
+                    return mac
+        raise AssertionError('The scripted NCP has no matching route')
 
     def outgoing(self, operation, acknowledge=True):
-        tid, value = self.expect(3, 2000004)
-        wire = value[8:]
+        tid, value = self.expect(3, 2000006)
+        handle, = struct.unpack('<I', value[:4])
+        wire = value[6:]
         assert int.from_bytes(wire[2:4], 'big') == operation
+        payload = wire[12:-2]
+        if not handle:
+            mac = self.selected(operation, payload)
+            notification = payload[:8] + mac + struct.pack('<IH', self.handle(mac), operation)
+            self.reply(0, 6, 2000008, notification)
+        else:
+            mac = next(mac for mac, current in self.contexts.items() if current == handle)
         if acknowledge:
             self.reply(tid, 6, 0, bytes([0]))
-        return tid, value[:6], wire[12:-2]
+        return tid, mac, payload
 
 
 @pytest.fixture
@@ -287,7 +309,7 @@ def test_reconnect_replays_topic_configuration(tmp_path):
             driver.wait(timeout=5)
 
 
-def test_request_before_advertisement_waits_for_peer_registration(setup):
+def test_request_before_advertisement_uses_ncp_registered_context(setup):
     node, device, start, _ = setup
     calls = []
     def add(request, response):
@@ -302,10 +324,22 @@ def test_request_before_advertisement_waits_for_peer_registration(setup):
     request_id = bytes.fromhex('0102030405060708')
     device.inject(A, 0x301, request_id + hashes('/sum', SUM) +
                   serialize_message(AddTwoInts.Request(a=5, b=7)))
-    tid, value = device.expect(4, 2000001)
-    assert value == A and not calls
-    device.reply(tid, 7, 2000001, A)
     until(lambda: len(calls) == 1, node)
     _, destination, payload = device.outgoing(0x302)
     assert destination == A and payload[:8] == request_id
     assert deserialize_message(payload[8:], AddTwoInts.Response).sum == 12
+
+
+def test_ncp_server_selection_overrides_stale_host_observation(setup):
+    node, device, start, _ = setup
+    client = node.create_client(AddTwoInts, '/sum')
+    start('services', '/sum', SUM, 'client')
+    device.register(A, descriptor('services', '/sum', SUM))
+    assert client.wait_for_service(timeout_sec=3)
+    device.selected = lambda *_: B  # The NCP has newer discovery information than Linux.
+    future = client.call_async(AddTwoInts.Request(a=20, b=22))
+    _, mac, payload = device.outgoing(0x301)
+    assert mac == B
+    device.inject(B, 0x302, payload[:8] + serialize_message(AddTwoInts.Response(sum=42)))
+    until(future.done, node)
+    assert future.result().sum == 42

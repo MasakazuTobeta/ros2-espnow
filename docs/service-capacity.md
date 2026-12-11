@@ -102,7 +102,8 @@ and `--network none`. Both direct controls delivered all responses at 600 Hz.
 **Measurement firmware uses a 2,048-entry history (1,639 admitted); production
 remains 128 entries (103 admitted).** Reproduce the temporary profile by applying
 the [benchmark patch](measurements/service-capacity-benchmark.patch) to a disposable
-source copy under `.runtime/` and building the native Spinel/XIAO C6 profiles.
+source copy of the measured revision `bd6444f` under `.runtime/` and building the
+native Spinel/XIAO C6 profiles. The patch targets that pre-routing source layout.
 The patch extends STATS for measurement telemetry; restore normal firmware before
 running standard hardware tests. Two-second retention, duplicate suppression
 and radio ACK/retries are preserved. Observed history occupancy stayed below
