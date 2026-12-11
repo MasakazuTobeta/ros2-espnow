@@ -80,6 +80,7 @@ def test_boot_run_and_configuration_replay(usb):
     until(lambda: status(usb).connected, node)
     initial = status(usb)
     assert initial.connected and initial.mode == 'running'
+    assert initial.disconnect_count == 0
     assert initial.port_available and not initial.switching
     assert initial.mac == '02:00:00:00:00:00'
     assert initial.bootloader is False and not initial.info_cached
@@ -131,6 +132,19 @@ def test_status_available_when_started_without_device(usb):
     assert not current.port_available and not current.connected
     assert current.mode == 'disconnected' and current.last_error
     assert usb[-1].poll() is None
+
+
+def test_disconnect_counter_persists_after_fast_recovery(usb):
+    node, radio, _, _, _, _ = usb
+    until(lambda: status(usb).connected, node)
+    before = status(usb).disconnect_count
+    # An unsolicited error forces recovery before the next state query.
+    radio.reply(0, 6, 0, b'\x01')
+    radio.handshake()
+    until(lambda: status(usb).connected, node)
+    current = status(usb)
+    assert current.disconnect_count == before + 1
+    assert current.last_error == ''
 
 
 def test_run_response_waits_for_configuration_ack(usb):

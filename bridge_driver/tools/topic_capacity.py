@@ -9,6 +9,32 @@ def payload_size(index, load, frequency):
     return math.floor((index + 1) * load / frequency) - math.floor(index * load / frequency)
 
 
+def add_data_arguments(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--data-bytes', nargs='+', type=int,
+                       help='Fixed ASCII data sizes per message, request or response')
+    group.add_argument('--loads-kbytes-sec', nargs='+', type=float,
+                       help='Legacy fixed-byte-rate search in decimal kB/s')
+
+
+def validate_data_arguments(parser, args):
+    if args.data_bytes is None and args.loads_kbytes_sec is None:
+        args.data_bytes = [0, 64, 128, 256, 512, 768, 896, 1024, 1152, 1280, 1400]
+    if args.data_bytes is not None and any(size < 0 or size > 1400 for size in args.data_bytes):
+        parser.error('Data sizes must be between 0 and 1,400 bytes')
+    if args.data_bytes is not None and args.max_frequency < 5:
+        parser.error('Maximum frequency must be at least 5 Hz')
+
+
+def measurement_settings(args):
+    return args.data_bytes if args.data_bytes is not None else [load * 1000 for load in args.loads_kbytes_sec]
+
+
+def setting_record(args, setting):
+    key = 'data_bytes' if args.data_bytes is not None else 'load_B_sec'
+    return {key: setting}
+
+
 def queue_growth(samples):
     if len(samples) < 5:
         return dict(slope=None, delta=None)
@@ -81,17 +107,59 @@ def repeated_boundaries(loads, trial, repetitions, resolution, maximum):
             yield dict(repetition=index + 1, **boundary)
 
 
+def frequency_bracket(minimum, maximum, resolution, hint):
+    if hint and all(hint[key] is not None for key in ('stable_hz', 'growing_hz')):
+        center = (hint['stable_hz'] + hint['growing_hz']) / 2
+        width = max(2.5, resolution * 2)
+        return max(minimum, min(maximum, center - width)), min(maximum, center + width)
+    return minimum, min(maximum, minimum * 2 + resolution)
+
+
+def frequency_boundary(setting, trial, resolution, maximum, minimum=5, hint=None):
+    low, high = frequency_bracket(minimum, maximum, resolution, hint)
+    while trial(setting, low)['verdict'] != 'stable':
+        if low <= minimum:
+            return dict(stable_hz=None, growing_hz=low)
+        low = max(minimum, low / 2)
+    if low >= maximum:
+        return dict(stable_hz=low, growing_hz=None)
+    while trial(setting, high)['verdict'] == 'stable':
+        low = high
+        if high >= maximum:
+            return dict(stable_hz=low, growing_hz=None)
+        high = min(maximum, high * 2)
+    while high - low > resolution:
+        middle = (low + high) / 2
+        if trial(setting, middle)['verdict'] == 'stable':
+            low = middle
+        else:
+            high = middle
+    return dict(stable_hz=low, growing_hz=high)
+
+
+def repeated_size_boundaries(sizes, trial, repetitions, resolution, maximum):
+    hints, previous = {}, None
+    for index in range(repetitions):
+        order = sizes if index % 2 == 0 else list(reversed(sizes))
+        for size in order:
+            point = frequency_boundary(size, trial, resolution, maximum,
+                                       hint=hints.get(size, previous))
+            hints[size] = previous = point
+            yield dict(data_bytes=size, repetition=index + 1, **point)
+
+
 def bounded_points(points):
     return [point for point in points
             if point['stable_hz'] is not None and point['growing_hz'] is not None]
 
 
-def summarize_load(load, points):
+def summarize_load(load, points, setting='load_B_sec'):
     bounded = bounded_points(points)
     centers = [(point['stable_hz'] + point['growing_hz']) / 2 for point in bounded]
-    row = dict(load_B_sec=load, searches=len(points), bounded_n=len(bounded),
+    row = dict(searches=len(points), bounded_n=len(bounded),
                median_hz=None, min_hz=None, max_hz=None, sd_hz=None,
                lower_hz=None, upper_hz=None)
+    row = {setting: load, **row}
     if not bounded:
         return row
     if any(point['stable_hz'] > point['growing_hz'] for point in bounded):
@@ -105,13 +173,18 @@ def summarize_load(load, points):
 
 def boundary_statistics(points):
     groups = {}
+    setting = setting_key(points)
     for point in points:
-        groups.setdefault(point['load_B_sec'], []).append(point)
-    return [summarize_load(load, group) for load, group in sorted(groups.items(), reverse=True)]
+        groups.setdefault(point[setting], []).append(point)
+    return [summarize_load(value, group, setting) for value, group in sorted(groups.items(), reverse=setting == 'load_B_sec')]
+
+
+def setting_key(points):
+    return 'data_bytes' if points and 'data_bytes' in points[0] else 'load_B_sec'
 
 
 def export_boundaries(points, summaries, output):
-    fields = ['load_B_sec', 'repetition', 'stable_hz', 'growing_hz']
+    fields = [setting_key(points), 'repetition', 'stable_hz', 'growing_hz']
     with output.with_suffix('.csv').open('w', newline='') as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction='ignore', lineterminator='\n')
         writer.writeheader()
@@ -122,27 +195,58 @@ def export_boundaries(points, summaries, output):
         writer.writerows(summaries)
 
 
-def draw_summary(axis, rows):
-    x = [row['median_hz'] for row in rows]
-    y = [row['load_B_sec'] / 1000 for row in rows]
-    error = [[row['median_hz'] - row['min_hz'] for row in rows],
-             [row['max_hz'] - row['median_hz'] for row in rows]]
-    axis.fill_betweenx(y, [row['lower_hz'] for row in rows],
-                       [row['upper_hz'] for row in rows], color='#236b8e', alpha=0.12,
-                       label='Stable/growing search envelope')
-    axis.errorbar(x, y, xerr=error, marker='o', capsize=5, linewidth=1.8, color='#236b8e',
-                  label='Median and observed min–max', zorder=4)
+def data_coordinate(point, frequency):
+    if 'data_bytes' in point:
+        return point['data_bytes']
+    return point['load_B_sec'] / frequency
+
+
+def draw_envelope(axis, rows, color):
+    lower = [(data_coordinate(row, row['lower_hz']), row['lower_hz']) for row in rows]
+    upper = [(data_coordinate(row, row['upper_hz']), row['upper_hz']) for row in reversed(rows)]
+    envelope = lower + upper
+    axis.fill([point[0] for point in envelope], [point[1] for point in envelope],
+              color=color, alpha=0.12)
+
+
+def draw_ranges(axis, rows, color):
     for row in rows:
-        axis.annotate(f"N={row['bounded_n']}/{row['searches']}",
-                      (row['upper_hz'], row['load_B_sec'] / 1000),
-                      xytext=(7, 0), textcoords='offset points', va='center', fontsize=8)
+        x = [data_coordinate(row, row[key]) for key in ('min_hz', 'max_hz')]
+        axis.plot(x, [row['min_hz'], row['max_hz']], color=color, linewidth=1.3,
+                  marker='_', markersize=7)
 
 
-def draw_repetitions(axis, points):
-    points = bounded_points(points)
-    axis.scatter([(point['stable_hz'] + point['growing_hz']) / 2 for point in points],
-                 [point['load_B_sec'] / 1000 for point in points], marker='|', s=70,
-                 color='0.3', alpha=0.65, label='Individual searches', zorder=3)
+def draw_boundary(axis, points, color, label, marker='o', style='-'):
+    rows = [row for row in boundary_statistics(points) if row['bounded_n']]
+    rows.sort(key=lambda row: data_coordinate(row, row['median_hz']))
+    x = [data_coordinate(row, row['median_hz']) for row in rows]
+    y = [row['median_hz'] for row in rows]
+    axis.plot(x, y, marker=marker, linestyle=style, color=color, label=label, zorder=4)
+    draw_envelope(axis, rows, color)
+    draw_ranges(axis, rows, color)
+    draw_searches(axis, points, color)
+
+
+def draw_searches(axis, points, color):
+    for point in points:
+        low, high = point['stable_hz'], point['growing_hz']
+        if low is None:
+            axis.scatter(data_coordinate(point, high), high, marker='v', color=color)
+        elif high is None:
+            axis.scatter(data_coordinate(point, low), low, marker='^', color=color)
+        else:
+            middle = (low + high) / 2
+            axis.scatter(data_coordinate(point, middle), middle, marker='|', color=color,
+                         alpha=0.45, s=35, zorder=3)
+
+
+def plot_note(points):
+    rounds = len({point.get('repetition', 1) for point in points})
+    note = (f'{rounds} search rounds. Ranges: observed min–max; shading: search envelope. '
+            'Neither is a confidence interval.\n')
+    if setting_key(points) == 'load_B_sec':
+        return note + 'Historical fixed-byte-rate searches: bytes = (bytes/s) / Hz; size varies inside each bracket.'
+    return note + 'Data size is the variable ASCII field, excluding ROS/bridge headers.'
 
 
 def plot_boundary(results, output):
@@ -151,25 +255,21 @@ def plot_boundary(results, output):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    summaries = boundary_statistics(results['boundaries'])
-    rows = [row for row in summaries if row['bounded_n']]
-    if not rows:
-        raise ValueError('No bounded thresholds were measured')
-    figure, axis = plt.subplots(figsize=(9, 6))
-    draw_summary(axis, rows)
-    draw_repetitions(axis, results['boundaries'])
-    axis.margins(x=0.15)
+    points = results['boundaries']
+    if not points:
+        raise ValueError('No thresholds were measured')
+    figure, axis = plt.subplots(figsize=(10, 6))
+    draw_boundary(axis, points, '#236b8e', 'Median threshold and observed range')
     axis.legend(frameon=False, fontsize=9)
-    axis.set(xlabel='Publish-frequency threshold (Hz)', ylabel='Fixed Topic payload rate (kB/s)',
+    axis.set(xlabel='Data size per Topic message (bytes)', ylabel='Publish-frequency threshold (Hz)',
              title='Onset of sustained transmit-queue growth')
+    axis.set_xlim(left=0)
+    axis.set_ylim(bottom=0)
     axis.grid(alpha=0.2)
     for spine in ('top', 'right'):
         axis.spines[spine].set_visible(False)
-    figure.text(0.12, 0.025,
-                'Bars show observed midpoint range, not a confidence interval. N = bounded/attempted searches.\n'
-                'Growth criterion: at least 1 command/s with a 5-command net rise; finite trial windows.',
-                fontsize=9, color='0.35')
+    figure.text(0.1, 0.025, plot_note(points), fontsize=9, color='0.35')
     figure.tight_layout(rect=(0, 0.08, 1, 1))
     figure.savefig(output, dpi=180)
     plt.close(figure)
-    export_boundaries(results['boundaries'], summaries, output)
+    export_boundaries(points, boundary_statistics(points), output)

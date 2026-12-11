@@ -9,6 +9,21 @@ import pytest
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'
 
 
+def test_radio_statistics_preserve_standard_and_measurement_layouts():
+    import struct
+    cleanup = module('spinel_cleanup')
+    standard = struct.pack('<BHH5I', 1, 2, 3, 4, 5, 6, 7, 8)
+    assert cleanup.parse_radio_stats(standard)['rx_drops'] == 8
+    assert 'duplicate_capacity' not in cleanup.parse_radio_stats(standard)
+    extended = standard + struct.pack('<5IQ', 2048, 1200, 0, 50000, 0, 2**32 + 1)
+    parsed = cleanup.parse_radio_stats(extended)
+    assert parsed['duplicate_peak'] == 1200
+    assert parsed['minimum_free_heap'] == 50000
+    assert parsed['uptime_ms'] == 2**32 + 1
+    with pytest.raises(ValueError):
+        cleanup.parse_radio_stats(extended[:-1])
+
+
 def module(name):
     spec = importlib.util.spec_from_file_location(name, TOOLS / (name + '.py'))
     loaded = importlib.util.module_from_spec(spec)
@@ -165,17 +180,49 @@ def test_service_execution_counts_control_run_quality(latency, tmp_path, direct_
         assert 'median_ms' not in result['bridge/service_rtt']
 
 
-@pytest.mark.parametrize('topic_only,expected', [
-    (True, ['topics']),
-    (False, ['topics', 'services', 'actions']),
+@pytest.mark.parametrize('topic_only,service_only,expected', [
+    (True, False, ['topics']),
+    (False, True, ['services']),
+    (False, False, ['topics', 'services', 'actions']),
 ])
-def test_selected_workloads(latency, topic_only, expected):
+def test_selected_workloads(latency, topic_only, service_only, expected):
     from types import SimpleNamespace
     measurements = latency.Measurements.__new__(latency.Measurements)
-    measurements.args = SimpleNamespace(topic_only=topic_only)
+    measurements.args = SimpleNamespace(topic_only=topic_only, service_only=service_only)
     calls = []
     for name in ('topics', 'services', 'actions'):
         setattr(measurements, name,
                 lambda route, base, name=name: calls.append((name, route, base)))
     measurements.run('bridge', '/test/a')
     assert calls == [(name, 'bridge', '/test/a') for name in expected]
+
+
+def test_workload_flags_are_mutually_exclusive(latency, monkeypatch, tmp_path):
+    import sys
+    monkeypatch.setattr(sys, 'argv', ['measure', '--direct-only', '--topic-only',
+                                    '--service-only', '--output', str(tmp_path)])
+    with pytest.raises(SystemExit):
+        latency.arguments()
+
+
+def test_service_spacing_is_outside_the_timed_trial(latency, monkeypatch):
+    from types import SimpleNamespace
+    client = SimpleNamespace(service_is_ready=lambda: True)
+    node = SimpleNamespace(create_client=lambda *args: client, destroy_client=lambda value: None)
+    measurements = latency.Measurements(node, SimpleNamespace(warmup=1, service_samples=2,
+                                                              service_interval=0.05))
+    events = []
+    monkeypatch.setattr(latency, 'wait_ready', lambda predicate: None)
+    monkeypatch.setattr(measurements, 'trial', lambda fn, route, index, value: events.append(index))
+    monkeypatch.setattr(latency.time, 'sleep', lambda seconds: events.append(seconds))
+    measurements.services('bridge', '/test')
+    assert events == [-1, 0.05, 0, 0.05, 1, 0.05]
+
+
+@pytest.mark.parametrize('interval', ['-1', 'nan', 'inf'])
+def test_invalid_service_interval(latency, monkeypatch, tmp_path, interval):
+    import sys
+    monkeypatch.setattr(sys, 'argv', ['measure', '--direct-only', '--service-interval',
+                                    interval, '--output', str(tmp_path)])
+    with pytest.raises(SystemExit):
+        latency.arguments()

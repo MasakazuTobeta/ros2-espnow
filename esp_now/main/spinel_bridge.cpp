@@ -1,4 +1,5 @@
 #include "../common/network_core.hpp"
+#include "../common/serial_output.hpp"
 #include "status_led.hpp"
 #include "soc/soc_caps.h"
 #if CONFIG_BRIDGE_ESP_NOW
@@ -8,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -53,6 +55,7 @@ public:
             core_.tick(now_ms);
             bool progress = write_output();
             status_led_update(now_ms);
+            ESP_ERROR_CHECK(esp_task_wdt_reset());
             wait(progress);
         }
     }
@@ -70,37 +73,27 @@ private:
     void wait(bool output_progress)
     {
         if (serial_read_ready() || (output_progress && !output_.empty())) return;
-        auto deadline = std::min(core_.next_deadline(), status_led_deadline());
+        const auto now = uint64_t(esp_timer_get_time() / 1000);
+        // Even LED-free, radio-disabled builds must service the task watchdog.
+        auto deadline = std::min({core_.next_deadline(), status_led_deadline(), now + 1000});
 #if CONFIG_BRIDGE_ESP_NOW
         if (radio.has_events()) return;
         deadline = std::min(deadline, radio.next_deadline());
 #endif
-        const auto now = uint64_t(esp_timer_get_time() / 1000);
-        TickType_t ticks = portMAX_DELAY;
-        if (deadline != UINT64_MAX) {
-            if (deadline <= now) return;
-            ticks = std::max(TickType_t(1), pdMS_TO_TICKS(deadline - now));
-        }
+        if (deadline <= now) return;
+        auto ticks = std::max(TickType_t(1), pdMS_TO_TICKS(deadline - now));
         ulTaskNotifyTake(pdTRUE, ticks);
     }
     bool output(const bridge::Bytes &data)
     {
-        if (output_.size() >= 32) return false;
-        output_.push_back(bridge::hdlc(data));
-        return true;
+        return output_.push(data);
     }
     bool write_output()
     {
-        if (output_.empty()) return false;
-        auto &frame = output_.front();
-        auto count = serial_write(frame.data() + offset_, frame.size() - offset_);
-        if (count > 0) offset_ += count;
-        if (offset_ == frame.size()) { output_.pop_front(); offset_ = 0; }
-        return count > 0;
+        return output_.write(serial_write);
     }
     bridge::HdlcDecoder decoder_;
-    std::deque<bridge::Bytes> output_;
-    size_t offset_ = 0;
+    bridge::SerialOutput output_;
     bridge::NetworkCore core_;
 };
 }
@@ -116,6 +109,7 @@ extern "C" void app_main()
 #endif
     bridge::Bytes mac(6);
     ESP_ERROR_CHECK(esp_read_mac(mac.data(), ESP_MAC_WIFI_STA));
+    ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
     Application application(mac);
     application.run();
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "../../esp_now/common/spinel.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <ament_index_cpp/get_package_prefix.hpp>
 #include <rosidl_typesupport_introspection_cpp/message_introspection.hpp>

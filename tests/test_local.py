@@ -48,7 +48,8 @@ def test_firmware(target, tmp_path):
         'idf.py build && cd build && shift && cp -- "$@" /out/ && cd .. && '
         'idf.py -B build-spinel -D SDKCONFIG=/tmp/sdkconfig-spinel '
         f'-D SDKCONFIG_DEFAULTS="{defaults}" '
-        '-D IDF_TARGET="$target" build', 'bash', target, *artifacts)
+        '-D IDF_TARGET="$target" build && '
+        'python3 /src/test/check_watchdog_config.py /tmp/sdkconfig-spinel', 'bash', target, *artifacts)
     for artifact in artifacts:
         assert (output / Path(artifact).name).stat().st_size > 0
 

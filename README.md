@@ -15,8 +15,8 @@ Discovery, domain separation and forwarding have been verified with up to four
 XIAO ESP32-C6 boards. Sustained load and range remain open. The current release
 requires trusted peers because radio traffic is unencrypted and unauthenticated.
 See the [hardware results](TEST.md#hardware-validation),
-[Topic performance measurements](docs/topic-latency.md#repeated-evaluation-2026-12-11)
-and [trust model](docs/discovery.md#trust-model).
+[Topic performance measurements](docs/topic-latency.md#repeated-evaluation-2026-12-11),
+[Service performance measurements](docs/service-latency.md) and [trust model](docs/discovery.md#trust-model).
 
 ## Getting started
 

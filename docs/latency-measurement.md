@@ -59,7 +59,8 @@ C++ runtime driver.
 Defaults are 200 Topic samples at 10 Hz, 100 sequential Service calls, 30 normal
 Action goals and 30 canceled goals, with five excluded warm-up trials per group.
 Topic uses `std_msgs/String` with 64 UTF-8 bytes. Service uses `AddTwoInts` with
-an immediate response. Action uses `Fibonacci` as a small test envelope: a normal
+an immediate response and a default 50 ms idle interval after each trial, outside
+the RTT timestamps, to avoid saturating the bounded reliable-ID cache. Action uses `Fibonacci` as a small test envelope: a normal
 goal publishes one feedback after 10 ms and completes after another 10 ms. A
 cancel trial waits for feedback before requesting cancellation. Test server
 result retention defaults to **one second**, on both direct and bridge paths,
@@ -74,9 +75,11 @@ run if any direct overhead metric has p95 above **10 ms** (exit status 2).
 Use `--max-direct-p95-ms` to set an explicit site-specific quality limit; a
 rejected run retains raw evidence but should not be reported as bridge overhead.
 
-Use `--topic-only` to measure Topic delivery without Service or Action trials.
+Use `--topic-only` for Topic delivery or `--service-only` for Service RTT.
+These selectors are mutually exclusive; the default still measures all groups.
 Options include `--topic-samples`, `--service-samples`, `--action-samples`,
-`--warmup`, `--topic-interval`, `--topic-bytes` (32..1000), `--timeout`, `--domain`
+`--warmup`, `--service-interval` (finite, nonnegative; zero enables short bursts),
+`--topic-interval`, `--topic-bytes` (32..1000), `--timeout`, `--domain`
 and `--action-result-retention`. Use `--help` for all options. Topic payloads are
 kept within one radio frame. Only one call or goal is active at a time. Direct
 samples precede bridge samples, so repeat runs to assess host-load and RF changes.
@@ -132,3 +135,8 @@ checks measurement quality. The existing middleware fix is
 
 See the [Topic latency evaluation](topic-latency.md) for scheduling changes and
 measured latency/CPU tradeoffs on two XIAO ESP32-C6 boards.
+
+See the [Service latency evaluation](service-latency.md) for the Service investigation.
+
+For repeated request-only and response-only throughput boundaries, see
+[Service capacity measurement](service-capacity.md).

@@ -6,6 +6,7 @@ Fork the repository, create a feature branch, commit and push your changes to yo
 
 - Before implementing a feature or changing a protocol, create or update a short design note. Record the intended behavior, the chosen approach, and how to verify it. A section in the relevant package README is sufficient for a small change.
 - Choose the simplest design and implementation that meets the requirements. Keep documentation concise and link to the canonical specification when several components share it.
+- Design firmware failures for bounded recovery: bound queues, retries and waits, and monitor progress of outstanding work as well as task execution. If congestion, resource exhaustion or inconsistent state cannot recover within a defined deadline, restart the ESP32 rather than remain unresponsive. Distinguish healthy idle operation from stalled work, preserve watchdog coverage on active cores, and verify recovery with fault injection. Follow the [firmware recovery requirements](docs/firmware-bringup.md#recovery-requirements).
 - Keep cyclomatic complexity at or below 10 per Python or C++ function or method. When a function exceeds the limit, simplify its control flow or separate distinct responsibilities.
 - Follow ROS 2 coding standards and the naming conventions in the surrounding code. Explain any new dependency.
 - Use English for repository documentation, agent instructions, code comments, and user-facing messages. Update the relevant documentation when behavior, interfaces, or configuration procedures change.

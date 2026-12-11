@@ -222,6 +222,14 @@ Each transmitting ESP32 retries a request or response with the original ID until
 
 For a new ID, check current duplicate-table occupancy before insertion, counting only unexpired records. If more than 80% of slots are occupied or the queue to Linux is full, discard the frame without recording it or sending an ACK. Otherwise, reserve a record and enqueue the frame together, then send the ACK. Keep accepted records through the sender's retry window plus a delay margin. A queue ACK ends radio retries for that frame. The originating driver still waits for the ROS response.
 
+The shared receive-side duplicate cache has a nominal capacity of 128 entries
+across all peers and Service/Action request/response kinds. Keep records for two
+seconds. New IDs are admitted only while current occupancy is at most 80%:
+103 records can be retained, and the 104th new ID is left unacknowledged until
+space becomes available. Existing duplicates still receive ACKs without another
+Linux delivery. Do not evict live records to admit new IDs. Capacity is a count
+limit, not an up-front allocation of all entries.
+
 Test with ten slots and room in the Linux queue. At eight live records, accept a ninth. At nine, re-ACK a duplicate without redelivery and leave a new ID unacknowledged. After one record expires, verify that retrying the new ID enqueues it exactly once.
 
 On retry exhaustion the transmitting ESP32 reports the missing radio ACK to its driver. Log a diagnostic and leave any pending ROS exchange on its original deadline. Never reissue the call under a new ID or infer goal rejection from this event. Test by dropping all request ACKs while allowing the server response through before expiry. The caller must receive that response once.
