@@ -136,6 +136,10 @@ checks measurement quality. The existing middleware fix is
 See the [Topic latency evaluation](topic-latency.md) for scheduling changes and
 measured latency/CPU tradeoffs on two XIAO ESP32-C6 boards.
 
+For one publishing bridge and one through five receiving bridges, see the
+[Topic fan-out evaluation](topic-fanout.md). Its opt-in tool compares direct and
+bridged delivery, keeping data size and publish frequency fixed.
+
 See the [Service latency evaluation](service-latency.md) for the Service investigation.
 
 For repeated request-only and response-only throughput boundaries, see

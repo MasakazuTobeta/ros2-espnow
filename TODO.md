@@ -9,6 +9,7 @@
 
 - [x] Connect the shared Spinel core to ESP-IDF and verify basic native ESP-NOW bridging with up to four XIAO ESP32-C6 boards.
 - [ ] Compare hardware and [UDP-NOW](udp_now/README.md) under sustained traffic, loss and queue saturation.
+- [x] Apply one configurable PHY policy to broadcast advertisements and unicast traffic, including LR reception/discovery; retain 1 Mbps by default.
 - [ ] Parallelize future capacity measurements across independent pairs of idle ESP32s, using as many verified pairs as available to increase repetition counts and reduce elapsed time. Isolate each pair's radio traffic with separate channels and scopes, retain localhost-only ROS, and record pair/device identities and matching firmware/settings. Check RF, USB and CPU contention against serial controls, and report per-pair and aggregate results so variation between boards remains visible.
 - [ ] Complete C++ driver configuration management and adversarial reconnect/overload tests before release.
 - [ ] Implement and test the [firmware recovery requirements](docs/firmware-bringup.md#recovery-requirements): detect stalled USB output even while the processing loop runs, bound recovery attempts, and restart the ESP32 on unrecoverable stalls or critical resource exhaustion. Define progress deadlines and healthy idle/host-absent states; inject USB stalls and allocation failures and verify reset reasons and resumed operation.

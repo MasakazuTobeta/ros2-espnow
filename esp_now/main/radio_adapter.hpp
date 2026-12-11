@@ -36,6 +36,9 @@ public:
         ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
         ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
         ESP_ERROR_CHECK(esp_wifi_start());
+        uint8_t protocols;
+        ESP_ERROR_CHECK(esp_wifi_get_protocol(WIFI_IF_STA, &protocols));
+        ESP_ERROR_CHECK(esp_wifi_set_protocol(WIFI_IF_STA, protocols | WIFI_PROTOCOL_LR));
         ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
         ESP_ERROR_CHECK(esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE));
         ESP_ERROR_CHECK(esp_now_init());
@@ -59,7 +62,17 @@ public:
         esp_now_peer_info_t config{};
         std::memcpy(config.peer_addr, mac.data(), 6);
         config.ifidx = WIFI_IF_STA;
-        return esp_now_add_peer(&config) == ESP_OK;
+        if (esp_now_add_peer(&config) != ESP_OK) return false;
+        if (apply_rate(mac, rate_)) return true;
+        ESP_ERROR_CHECK(esp_now_del_peer(mac.data()));
+        return false;
+    }
+    bool rate(uint32_t value, const std::set<bridge::Bytes> &peers)
+    {
+        if (active_ || !bridge::valid_phy_rate(value)) return false;
+        if (!bridge::change_phy_rate(peers, rate_, value, apply_rate)) return false;
+        rate_ = value;
+        return true;
     }
     bool send(const bridge::Bytes &mac, const bridge::Bytes &wire)
     {
@@ -95,6 +108,22 @@ public:
         return active_ ? uint64_t((sent_at_ + 999) / 1000) + 1000 : UINT64_MAX;
     }
 private:
+    static bool apply_rate(const bridge::Bytes &mac, uint32_t value)
+    {
+        constexpr wifi_phy_rate_t native_rates[]{
+            WIFI_PHY_RATE_LORA_250K, WIFI_PHY_RATE_LORA_500K, WIFI_PHY_RATE_1M_L,
+            WIFI_PHY_RATE_2M_L, WIFI_PHY_RATE_5M_L, WIFI_PHY_RATE_6M, WIFI_PHY_RATE_9M,
+            WIFI_PHY_RATE_11M_L, WIFI_PHY_RATE_12M, WIFI_PHY_RATE_18M, WIFI_PHY_RATE_24M};
+        static_assert(sizeof(native_rates) / sizeof(native_rates[0]) == bridge::phy_rates_kbps.size());
+        auto found = std::find(bridge::phy_rates_kbps.begin(), bridge::phy_rates_kbps.end(), value);
+        if (found == bridge::phy_rates_kbps.end()) return false;
+        esp_now_rate_config_t config{};
+        config.rate = native_rates[found - bridge::phy_rates_kbps.begin()];
+        config.phymode = value <= 500 ? WIFI_PHY_MODE_LR : WIFI_PHY_MODE_11G;
+        if (value == 1000 || value == 2000 || value == 5500 || value == 11000)
+            config.phymode = WIFI_PHY_MODE_11B;
+        return esp_now_set_peer_rate_config(mac.data(), &config) == ESP_OK;
+    }
     struct Packet { uint8_t mac[6]; uint16_t size; int8_t rssi; uint8_t data[1470]; };
     static void antenna()
     {
@@ -129,5 +158,6 @@ private:
     inline static std::atomic<bool> lost_completion_{false};
     bool active_ = false;
     uint8_t channel_ = 1;
+    uint32_t rate_ = 1000;
     int64_t sent_at_ = 0;
 };

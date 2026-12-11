@@ -8,6 +8,7 @@
   <depend>rclcpp</depend><depend>rcl</depend><depend>rmw</depend>
   <depend>ament_index_cpp</depend><depend>rosidl_typesupport_introspection_cpp</depend>
   <depend>std_srvs</depend>
+  <depend>rcl_interfaces</depend>
   <depend>action_msgs</depend><depend>yaml-cpp</depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>

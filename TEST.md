@@ -80,6 +80,9 @@ the USB JTAG/serial product description and a MAC-formatted serial number. It
 excludes devices open by accessible host processes or mapped into running Docker
 containers. Detection is best effort; keep test devices dedicated to this suite.
 Only devices returning the matching MAC and native Spinel radio profile are used.
+The profile must support ESP-owned routed encoding 2 and the common PHY-rate
+property; older installed firmware
+is skipped and must be upgraded separately.
 With fewer than two eligible devices, the hardware case is skipped. No hardware
 is needed for the remaining root tests or CI.
 
@@ -89,6 +92,9 @@ rejection, 1 Hz advertisements, and ROS Topic, Service and Action forwarding
 in Docker with `--network none` and localhost-only ROS discovery, retaining
 results under `.runtime/hardware-tests/`. Raw-radio checks restore configuration
 and peer tables; ROS checks disable advertisements and purge test peers afterward.
+It also verifies autonomous advertisement learning, Topic transmission with
+handle zero, separate endpoint/host expiry and peer removal without a driver
+process or periodic USB commands.
 
 To override automatic selection, set both `BRIDGE_TEST_PORTS` and
 `BRIDGE_TEST_MACS` to two space-separated values. `BRIDGE_TEST_ROS_DISTRO` selects
@@ -146,6 +152,24 @@ Capacity tests query host queue diagnostics over ROS and drain between trials.
 Their command-line tool and plotting support are in `bridge_driver/tools/`;
 Matplotlib is needed only for rendering saved data. Capacity tests cover fixed data sizes, historical coordinate conversion, repeated
 search ordering, fresh hint validation, censored boundaries and summary statistics.
+
+The opt-in [Topic fan-out evaluation](docs/topic-fanout.md) uses six native radios
+to compare one publishing bridge with one through five subscribing bridges.
+Loss, duplicate, first-arrival and all-receiver aggregation tests run in the
+normal proxy suite; the repeated hardware experiment remains opt-in.
+
+PHY-rate tests exercise discrete LR/b/g validation, in-flight BUSY rejection,
+failed application, policy retention and transactional rollback, including fatal
+rollback failure. PTY tests use standard ROS parameter services to check desired
+versus acknowledged state, atomic rejection, superseded updates, BUSY retry and
+reconnect replay. UDP-NOW stores the policy but does not emulate PHY behavior.
+Automatic hardware checks cover 250/500 kbps LR plus 1/5.5/6 Mbps with the reverse
+direction left at 1 Mbps, rate retention through purge and installation before
+peer registration. ROS hardware checks change the sender through the standard
+parameter Service and verify Topic delivery while the receiver stays at 1 Mbps.
+Native tests also check broadcast delivery before unicast registration, automatic
+LR/6 Mbps advertisement discovery, and shared-policy rollback on broadcast failure.
+High-rate RF qualification is separate; see the [driver rate reference](docs/driver.md#phy-rate).
 
 The event-driven Spinel core also tests idle-to-receive clock updates, retry and
 advertisement deadlines, duplicate expiry and LED heartbeat deadlines. Hardware

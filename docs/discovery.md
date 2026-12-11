@@ -8,7 +8,36 @@ ROS graph discovery stays local to each Linux driver through standard ROS 2 disc
 
 At startup and when the advertised set changes, the Linux driver installs the scope tag and local subscription and server descriptors on the ESP32. Once configured, the ESP32 uses its own 1 Hz timer and round-robin cursor to build and broadcast one advertisement per tick. An enabled, empty descriptor list produces an empty host announcement. This signals the radio's presence and last configured capabilities. Linux process and server health require separate observation.
 
-The driver owns discovery state and per-topic destination sets. The ESP32 exposes its radio MAC, forwards received frames with their actual source MAC, and applies the driver's peer add/remove commands. Topic names are fully qualified and message types use canonical names such as `std_msgs/msg/String`. The wire description carries a 32-bit topic-name hash and a 32-bit type hash. A local `tx` entry matches a remote `rx` entry by both hashes. The driver registers the matching peer's MAC for unicast and sends to every matching destination. Peer registration failures must be reported.
+The ESP32 owns wireless discovery and the authoritative endpoint-to-MAC table.
+It validates scoped advertisements, merges advertised name/type hash pairs with
+independent monotonic leases, registers radio peers and expires unused peers.
+The shared network core implements the same rules in UDP-NOW. A local Topic TX
+passes its identity and data over USB once; the ESP selects every live matching
+subscriber. A new Service or Action request asks the ESP to select the unique
+server. The driver never installs destinations or chooses a MAC from cached
+advertisements. Registration failures prevent admission of the affected route.
+
+Linux retains read-only observations for ROS proxy visibility, diagnostics and
+request/Goal correlation. It may ask the ESP which MACs a Topic currently targets.
+Existing exchanges use opaque handles issued by the ESP; a handle is invalidated
+when its peer is forgotten. Driver cache expiry only affects local ROS visibility
+and never edits ESP routes or the ESP-NOW peer table. The new request's actual
+server is reported by the ESP before transmission, so stale Linux observations
+cannot redirect an exchange.
+
+The current shared core bounds discovery to 256 endpoint/MAC leases and the
+reported unicast peer capacity. If a complete advertisement cannot fit, it is
+rejected before changing its routes or registering its source. cJSON parses the
+same descriptor format on ESP-IDF and Linux; a depth limit is checked before
+parsing. Registration failure withholds the corresponding discovery/request
+notification. Expired SDK peers use bounded deletion retries rather than a busy
+loop; a persistent removal failure terminates the core so native panic/reboot
+recovery can run.
+
+Names may be relative or absolute; the YAML spelling is hashed for radio identity.
+Canonical type names such as `std_msgs/msg/String` supply the type hash. The wire
+uses one 32-bit name hash and one 32-bit type hash. Keep both equal across peers;
+namespace expansion stays on each host's local ROS graph.
 
 ## Linux driver proxies and QoS
 
@@ -68,11 +97,11 @@ Derive the ESP32 radio channel from the same effective domain ID using `channel 
 
 The two-byte scope tag is CRC-16/CCITT-FALSE over the UTF-8 scope string. Use this tag to select compatible peers. Collisions between different scope strings are accepted by design. The JSON contains only advertised interface descriptors, and the scope tag is the sole scope-matching field. CRC and scope checks provide corruption detection and filtering.
 
-Store an expiration time for each (topic-name hash, type hash, sender MAC) entry using a monotonic clock. Each valid advertisement adds or refreshes only the entries it contains. Entries absent from that advertisement retain their existing deadlines. Remove expired entries from topic destinations. Track host liveness separately from valid advertisements, including empty lists. An empty list refreshes host liveness without refreshing topic entries.
+The ESP stores an expiration time for each (endpoint kind, name hash, type hash, sender MAC) entry using its monotonic clock. Each valid advertisement adds or refreshes only the entries it contains. Entries absent from that advertisement retain their existing deadlines. Remove expired entries from topic destinations. The ESP tracks host liveness separately from endpoint leases, including empty lists. An empty list refreshes host liveness without refreshing topic entries.
 
-A removed subscription expires naturally when its advertisements stop. Keep a unicast peer registered while at least one active matching topic destination uses it, and remove it when the last one expires. After restart, periodic advertisements renew entries and stale subscriptions age out.
+A removed subscription expires in the ESP naturally when its advertisements stop. Keep a discovered unicast peer while its host lease is live or a queued/in-flight transmission or reliable radio exchange still needs it. Expire endpoint routes independently. Remove an expired, unused peer through the ESP radio adapter. After restart, periodic advertisements renew entries and stale subscriptions age out.
 
-A full driver purge disables the local advertisement timer, clears stored descriptors and pending advertisements on the ESP32, and clears learned routes and unicast peers. Keep the broadcast peer for future discovery. Resume advertising only after explicit configuration. Clearing learned peers alone is also available as a separate operation. The proposed USB peer operations are described in the [Spinel profile](usb-protocol.md).
+A full driver purge disables the local advertisement timer, clears stored descriptors and pending advertisements on the ESP32, and clears learned routes and unicast peers. Keep the broadcast peer for future discovery. Resume advertising only after explicit configuration. Clearing learned peers alone is also available as a separate operation. The USB query, configuration and purge operations are described in the [Spinel profile](usb-protocol.md). The driver issues explicit session purge/configuration commands, but never peer INSERT/REMOVE commands as part of discovery.
 
 ## Trust model
 

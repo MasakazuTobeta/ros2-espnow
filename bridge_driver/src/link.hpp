@@ -1,5 +1,5 @@
 #pragma once
-#include "../../esp_now/common/network_core.hpp"
+#include "../../esp_now/common/radio.hpp"
 #include <cerrno>
 #include <fcntl.h>
 #include <termios.h>
@@ -7,6 +7,7 @@
 #include <deque>
 #include <chrono>
 #include <functional>
+#include <algorithm>
 #include <stdexcept>
 
 namespace host {
@@ -19,6 +20,7 @@ inline uint64_t milliseconds()
 class Link {
 public:
     std::function<void(const Bytes &)> incoming;
+    std::function<void(uint32_t, const Bytes &)> property_received;
     std::function<void(int)> watch;
     std::function<void(bool)> blocked;
     std::function<void(size_t, size_t)> pressure;
@@ -207,13 +209,19 @@ private:
             else dispatch(property, value);
         } else {
             if (!matches(command, property, value)) return;
+            notify_get(property, value);
             if (active_.done) active_.done(0);
             else dispatch(property, value);
         }
         waiting_ = false;
     }
+    void notify_get(uint32_t property, const Bytes &value)
+    {
+        if (active_.code == 2 && active_.done && property_received) property_received(property, value);
+    }
     void dispatch(uint32_t property, const Bytes &value)
     {
+            if (property_received) property_received(property, value);
             if (property == 0 && !value.empty() && value[0])
                 throw std::runtime_error("ESP32 LAST_STATUS " + std::to_string(value[0]));
             if (property == bridge::info_property) {

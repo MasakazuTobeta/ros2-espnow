@@ -153,8 +153,15 @@ def test_run_response_waits_for_configuration_ack(usb):
     future = mode.call_async(SetBool.Request(data=False))
     tid, _ = radio.expect(2, 2000000, timeout=4)
     radio.reply(tid, 6, 2000000, struct.pack('<H6sHH', 1, bytes([2, 0, 0, 0, 0, 0]), 1470, 20))
-    tid, _ = radio.expect(3, 2000001)
-    radio.reply(tid, 6, 2000001, b'')
+    tid, _ = radio.expect(3, 2000009)
+    radio.reply(tid, 6, 2000009, b'')
+    tid, _ = radio.expect(2, 2000006)
+    radio.reply(tid, 6, 2000006, b'\x02')
+    tid, options = radio.expect(3, 2000007)
+    radio.reply(tid, 6, 2000007, options)
+    tid, rate = radio.expect(3, 2000012)
+    assert rate == struct.pack("<I", 1000)
+    radio.reply(tid, 6, 2000012, rate)
     tid, configuration = radio.expect(3, 2000002)
     current = status(usb)
     assert current.switching and not current.connected
@@ -201,27 +208,111 @@ def test_maintenance_interval_and_event_driven_usb(usb):
     identity = struct.pack('<H6sHH', 1, bytes([2, 0, 0, 0, 0, 0]), 1470, 20)
     start = time.monotonic()
     radio.reply(0, 6, 2000000, identity)
-    tid, _ = radio.expect(3, 2000001)
+    tid, _ = radio.expect(3, 2000009)
     assert time.monotonic() - start < 0.15
-    radio.reply(tid, 6, 2000001, b'')
+    radio.reply(tid, 6, 2000009, b'')
+    tid, _ = radio.expect(2, 2000006)
+    radio.reply(tid, 6, 2000006, b'\x02')
+    tid, options = radio.expect(3, 2000007)
+    radio.reply(tid, 6, 2000007, options)
+    tid, rate = radio.expect(3, 2000012)
+    assert rate == struct.pack("<I", 1000)
+    radio.reply(tid, 6, 2000012, rate)
+    tid, configuration = radio.expect(3, 2000002)
+    radio.reply(tid, 6, 2000002, configuration)
 
     assert set_interval(1000)
     time.sleep(0.08)
     start = time.monotonic()
     radio.reply(0, 6, 2000000, identity)
-    tid, _ = radio.expect(3, 2000001)
+    tid, _ = radio.expect(3, 2000009)
     assert time.monotonic() - start < 0.15
-    radio.reply(tid, 6, 2000001, b'')
+    radio.reply(tid, 6, 2000009, b'')
+    tid, _ = radio.expect(2, 2000006)
+    radio.reply(tid, 6, 2000006, b'\x02')
+    tid, options = radio.expect(3, 2000007)
+    radio.reply(tid, 6, 2000007, options)
+    tid, rate = radio.expect(3, 2000012)
+    assert rate == struct.pack("<I", 1000)
+    radio.reply(tid, 6, 2000012, rate)
+    tid, configuration = radio.expect(3, 2000002)
+    radio.reply(tid, 6, 2000002, configuration)
 
 
 def test_high_send_queue_emits_one_warning(usb):
     node, radio, _, _, path, _ = usb
     until(lambda: status(usb).connected, node)
     identity = struct.pack('<H6sHH', 1, bytes([2, 0, 0, 0, 0, 0]), 1470, 20)
-    # Each INFO requests peer reconciliation. Withhold the replies to fill the
+    # Each INFO requests NCP synchronization. Withhold replies to fill the
     # normal USB command queue while keeping the serial transport writable.
-    for _ in range(215):
+    for _ in range(54):
         radio.reply(0, 6, 2000000, identity)
     message = 'USB send queue occupancy high'
     until(lambda: message in (path / 'driver.log').read_text(), node, timeout=1)
     assert (path / 'driver.log').read_text().count(message) == 1
+
+
+def set_rate(usb, value, extra=None):
+    from rcl_interfaces.srv import SetParametersAtomically
+    from rclpy.parameter import Parameter
+    node = usb[0]
+    edit = node.create_client(SetParametersAtomically, '/espnow_driver/set_parameters_atomically')
+    assert edit.wait_for_service(timeout_sec=3)
+    parameters = [Parameter('phy_rate_kbps', value=value).to_parameter_msg()]
+    if extra:
+        parameters.append(Parameter('maintenance_interval_us', value=extra).to_parameter_msg())
+    return response(node, edit.call_async(SetParametersAtomically.Request(parameters=parameters))).result
+
+
+@pytest.mark.parametrize('rate', [250, 500, 1000, 5500, 6000, 24000])
+def test_phy_rate_parameter_service_and_confirmed_state(usb, rate):
+    node, radio, *_ = usb
+    assert status(usb).applied_phy_rate_kbps == 1000
+    assert set_rate(usb, rate).successful
+    if rate != 1000:
+        tid, value = radio.expect(3, 2000012)
+        assert value == struct.pack('<I', rate)
+        assert status(usb).applied_phy_rate_kbps == 1000
+        radio.reply(tid, 6, 2000012, value)
+    until(lambda: status(usb).applied_phy_rate_kbps == rate, node)
+    assert status(usb).requested_phy_rate_kbps == rate
+    assert status(usb).phy_rate_error == ''
+
+
+def test_invalid_and_failed_atomic_parameters_do_not_change_radio(usb):
+    node, radio, *_ = usb
+    for invalid in [0, -1, 3000, 24001, 36000, 48000, 54000, 6.0, '6000']:
+        assert not set_rate(usb, invalid).successful
+    assert not set_rate(usb, 6000, extra=-1).successful
+    time.sleep(.1)
+    assert status(usb).requested_phy_rate_kbps == 1000
+    assert not select.select([radio.port.fd], [], [], 0)[0]
+
+
+def test_phy_rate_busy_retry_failure_and_reconnect_replay(usb):
+    node, radio, *_ = usb
+    assert set_rate(usb, 6000).successful
+    tid, value = radio.expect(3, 2000012)
+    radio.reply(tid, 6, 0, b'\x0c')
+    tid, retry = radio.expect(3, 2000012)
+    assert retry == value
+    radio.reply(tid, 6, 0, b'\x01')
+    until(lambda: bool(status(usb).phy_rate_error), node)
+    assert status(usb).applied_phy_rate_kbps == 1000
+    radio.reply(0, 6, 0, b'\x01')
+    radio.handshake(rate=6000)
+    until(lambda: status(usb).applied_phy_rate_kbps == 6000, node)
+
+
+def test_phy_rate_supersedes_inflight_update(usb):
+    node, radio, *_ = usb
+    assert set_rate(usb, 6000).successful
+    tid, _ = radio.expect(3, 2000012)
+    assert set_rate(usb, 250).successful
+    until(lambda: status(usb).requested_phy_rate_kbps == 250, node)
+    time.sleep(.05)
+    radio.reply(tid, 6, 0, b'\x01')
+    tid, value = radio.expect(3, 2000012)
+    assert value == struct.pack('<I', 250)
+    radio.reply(tid, 6, 2000012, value)
+    until(lambda: status(usb).applied_phy_rate_kbps == 250, node)

@@ -28,7 +28,7 @@ namespace on the local ROS graph. Radio name hashes use the YAML spelling,
 so matching relative names on separate hosts/namespaces share a wire identity.
 An absolute name and a relative name have different radio identities. Topic QoS supports depth, reliability, durability and history. Service QoS uses the same fields. Action service QoS uses `qos`, while Feedback uses `feedback_qos`.
 
-The driver derives scope and radio channel from the effective ROS domain, configures advertisements when the local graph changes, learns routes from advertisements and expires routes with a monotonic clock. It exposes remote services after discovery. Calls use independent session/sequence request IDs and finite deadlines. Action goals stay associated with their original MAC. Single-goal cancellation is supported, bulk cancellation is rejected, and confirmed terminal GetResult responses are cached for a bounded period. Generic Topic subscriptions filter the driver's own publishers using publisher GIDs before forwarding.
+The driver derives scope and radio channel from the effective ROS domain and configures local advertisement descriptors. The ESP learns and expires wireless routes, selects destinations and manages radio peers. Linux keeps read-only observations for ROS proxy availability and exchange correlation. It exposes remote services after discovery. Calls use independent session/sequence request IDs and finite deadlines. Action goals stay associated with their original MAC. Single-goal cancellation is supported, bulk cancellation is rejected, and confirmed terminal GetResult responses are cached for a bounded period. Generic Topic subscriptions filter the driver's own publishers using publisher GIDs before forwarding.
 
 ## Timing and reconnection
 
@@ -56,18 +56,61 @@ ros2 param set /espnow_driver maintenance_interval_us 1000
 
 The `protocol_namespace` parameter defaults to `ros2-espnow` and contributes to the radio scope.
 
+## PHY rate
+
+`phy_rate_kbps` defaults to integer `1000`. Supported values are
+`250, 500, 1000, 2000, 5500, 6000, 9000, 11000, 12000, 18000, 24000`.
+These are discrete PHY selections, not an arbitrary number between two bounds.
+250/500 select Espressif LR; 1000–24000 select the listed 802.11b/g rates.
+MCS/HE selections are outside this interface. Higher rates require suitable RF
+conditions; the kbps value is not application throughput.
+
+```bash
+ros2 param set /espnow_driver phy_rate_kbps 6000
+ros2 service call /espnow_driver/set_parameters_atomically \
+  rcl_interfaces/srv/SetParametersAtomically \
+  '{parameters: [{name: phy_rate_kbps, value: {type: 2, integer_value: 250}}]}'
+```
+
+Startup overrides use `-p phy_rate_kbps:=6000`. The standard `set_parameters`,
+`set_parameters_atomically` and `get_parameters` services require no custom
+interface. Their success means that the desired ROS parameter was accepted;
+hardware application is asynchronous. Invalid values and rejected atomic edits
+have no radio side effects. Query `~/get_connection_state` for
+`requested_phy_rate_kbps`, nullable `applied_phy_rate_kbps`,
+`phy_rate_pending` and `phy_rate_error`. The applied value changes only
+on ESP acknowledgment. BUSY retries are separated by at least 50 ms with a
+five-second admission deadline; serial timeout recovery remains active.
+A failed desired value stays visible for diagnosis; change the parameter or reconnect to retry. During a
+requested/applied mismatch, new driver data is withheld, not buffered for replay.
+
+The ESP applies one common policy to the broadcast peer and existing/newly
+discovered unicast peers. Reconnect replays the desired value before advertising
+resumes. Advertisements, data, bridge ACKs and retries all use this rate.
+MAC-layer ACK/control-frame rates remain SDK-managed. Updated native firmware
+enables normal and LR reception together, with TX still defaulting to 1 Mbps.
+LR reception requires the updated firmware at both ends. Different supported TX rates can coexist.
+LR selection also changes advertisements. For communication beyond normal-rate
+range, configure all participating transmitters for a suitable LR rate.
+The earlier experimental `unicast_rate_kbps` name is replaced by `phy_rate_kbps`.
+Upgrade the driver and firmware/UDP-NOW together for common rate control. UDP-NOW
+checks configuration semantics but cannot validate RF performance. See the
+[USB property](usb-protocol.md#properties) and [timing investigation](topic-fanout-timing.md).
+
+Short-range C6 checks on 2026-12-11 received 1024-byte test payloads at LR and
+the supported b/g selections through 24 Mbps. Automatic hardware checks cover
+LR, 1, 5.5 and 6 Mbps. These checks do not establish a distance guarantee.
+
 USB failures clear pending exchanges and unfinished goals. Reconnection attempts reuse the configured serial path and reinstall the current configuration. A persistent PTY symlink or stable hardware path is required if the OS renumbers the device.
 
-Confirmed Action results remain available through the local proxy while USB is disconnected. The first confirmed result starts the retention timer. Discovery routes become usable after the radio confirms peer insertion. Once presence expires, the driver removes the peer after outstanding exchanges and active goal bindings release it. A new serial session clears stale radio registrations before rediscovery.
+Confirmed Action results remain available through the local proxy while USB is disconnected. The first confirmed result starts the retention timer. The ESP registers a peer before forwarding its discovery or request information to Linux. Once presence expires, the ESP retires unused radio peers and invalidates their handles. A new serial session clears stale radio registrations before rediscovery.
 
 The driver cancels queued requests when their exchange expires. Once a serial write has started, delivery is uncertain and the driver finishes the frame. A server-side driver rejects a duplicate SendGoal UUID and preserves the first requester’s MAC. Removing a goal also updates the retained ROS Status array. Scripted PTY tests cover expiry during USB backpressure, duplicate requests from a second peer and Status after result retention.
 
-A valid scoped Service/Action request can arrive before the sender's advertisement
-or peer-insertion acknowledgement. The driver holds up to 50 such requests for
-the response timeout, registers the actual source MAC, and dispatches only after
-registration succeeds. USB disconnect clears this queue. Expired/overflowed
-requests are logged and discarded. This avoids losing the first request during
-asymmetric discovery.
+A valid scoped Service/Action request can arrive before the sender's advertisement.
+The ESP registers its actual source before ACK and USB forwarding, and supplies
+an issued handle for the driver's response. Linux does not register the MAC or
+wait for a later advertisement. USB disconnect invalidates the old context.
 
 ## Isolated integration test
 
@@ -85,7 +128,7 @@ Substitute any distribution in the [PR test matrix](../TEST.md#required-checks).
 
 Basic operation has been hardware-validated with up to four XIAO ESP32-C6 boards; see [TEST.md](../TEST.md#hardware-validation). The configuration management services (`get_config` and `edit_config`), full USB session synchronization and paged configuration transfer are pending. The shared network core has an opt-in native ESP-NOW adapter. Its priority scheduler is covered by a deterministic unit test. Radio channel isolation and RF behavior are outside the current UDP transport model.
 
-The isolated suite also disconnects the client PTY, checks the cached result and waits for proxy withdrawal. A scripted PTY exercises the 20-peer limit, insertion refusal, expiry and replacement. Competing servers, restart recovery and sustained overload still need ROS integration coverage before release. The four duration defaults are provisional. Broader RF and multi-peer stress validation remains pending.
+The isolated suite also disconnects the client PTY, checks the cached result and waits for proxy withdrawal. Core tests exercise peer capacity, insertion refusal, expiry, replacement and unique-server selection. Scripted PTYs verify read-only ROS availability, no driver peer edits and an ESP selection that differs from stale Linux observations. Broader competing-server, restart and sustained-overload ROS hardware coverage remains pending. The four duration defaults are provisional.
 
 ## USB mode and connection services
 

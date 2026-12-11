@@ -1,4 +1,4 @@
-"""Exercise driver peer admission and expiry through a scripted Spinel PTY."""
+"""Check ROS availability from read-only NCP discovery observations."""
 import json
 import os
 from pathlib import Path
@@ -33,15 +33,23 @@ class Device(Host):
         self.port = Master(fd)
         self.buffer = bytearray()
         self.escape = False
+        self.contexts = {}
+        self.descriptors = {}
 
     def reply(self, tid, command, prop, value):
         os.write(self.port.fd, hdlc(bytes([0x80 | tid]) + packed(command) + packed(prop) + value))
 
+    def handle(self, mac):
+        if mac not in self.contexts:
+            self.contexts[mac] = len(self.contexts) + 1
+        return self.contexts[mac]
+
     def advertise(self, mac, payload):
+        self.descriptors[mac] = payload
         domain = os.getenv('ROS_DOMAIN_ID', '0')
         scope = crc(('ros2-espnow-' + domain).encode())
         wire = radio(0x101, mac, json.dumps(payload).encode(), scope)
-        self.reply(0, 6, 2000004, mac + bytes([255] * 6 + [216]) + struct.pack('<H', len(wire)) + wire)
+        self.reply(0, 6, 2000006, struct.pack("<I", self.handle(mac)) + mac + bytes([255] * 6 + [216]) + struct.pack('<H', len(wire)) + wire)
 
     def expect(self, command, prop, timeout=3):
         tid, actual, actual_prop, value = self.receive(time.monotonic() + timeout)
@@ -52,36 +60,37 @@ class Device(Host):
 def check_peers(device, client):
     tid, _ = device.expect(2, 2000000)
     device.reply(tid, 6, 2000000, struct.pack('<H6sHH', 1, bytes(6), 1470, 20))
-    tid, _ = device.expect(3, 2000001)
-    device.reply(tid, 6, 2000001, b'')
+    tid, _ = device.expect(3, 2000009)
+    device.reply(tid, 6, 2000009, b'')
+    tid, _ = device.expect(2, 2000006)
+    device.reply(tid, 6, 2000006, b'\x02')
+    tid, options = device.expect(3, 2000007)
+    device.reply(tid, 6, 2000007, options)
+    tid, rate = device.expect(3, 2000012)
+    assert rate == struct.pack("<I", 1000)
+    device.reply(tid, 6, 2000012, rate)
     tid, cfg = device.expect(3, 2000002)
     device.reply(tid, 6, 2000002, cfg)
-    peers = [bytes([2, 0, 0, 0, 0, i]) for i in range(21)]
     descriptor = {'services': [{'name_hash': f'{zlib.crc32(b"/sum"):08x}',
                                 'type_hash': f'{zlib.crc32(b"example_interfaces/srv/AddTwoInts"):08x}'}]}
-    for mac in peers[:-1]:
-        device.advertise(mac, {})
-        tid, value = device.expect(4, 2000001)
-        assert value == mac
-        device.reply(tid, 7, 2000001, mac)
-    device.advertise(peers[-1], descriptor)
-    assert not client.wait_for_service(timeout_sec=0.3), 'Full table exposed an unregistered route'
-    removed = set()
-    for _ in peers[:-1]:
-        tid, mac = device.expect(5, 2000001)
-        removed.add(mac)
-        device.reply(tid, 8, 2000001, mac)
-    assert removed == set(peers[:-1])
-    device.advertise(peers[-1], descriptor)
-    tid, mac = device.expect(4, 2000001)
-    assert mac == peers[-1]
-    assert not client.wait_for_service(timeout_sec=0.2), 'Route exposed before INSERTED'
-    device.reply(tid, 6, 0, bytes([11]))
-    device.advertise(mac, descriptor)
-    tid, value = device.expect(4, 2000001)
-    assert value == mac
-    device.reply(tid, 7, 2000001, mac)
-    assert client.wait_for_service(timeout_sec=1), 'Replacement route unavailable'
+    first, second = bytes([2, 0, 0, 0, 0, 1]), bytes([2, 0, 0, 0, 0, 2])
+    device.advertise(first, descriptor)
+    assert client.wait_for_service(timeout_sec=2), 'One observed server should expose the ROS proxy'
+    device.advertise(second, descriptor)
+    deadline = time.monotonic() + 1
+    while client.service_is_ready() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not client.service_is_ready(), 'Competing servers should withdraw the ROS proxy'
+    deadline = time.monotonic() + 2.5
+    while time.monotonic() < deadline:
+        device.advertise(first, descriptor)
+        time.sleep(0.2)
+    assert client.wait_for_service(timeout_sec=1), 'The remaining server should become available'
+    try:
+        command = device.receive(time.monotonic() + 0.1)
+    except TimeoutError:
+        return
+    raise AssertionError('Driver must not issue peer add/remove commands: ' + repr(command))
 
 
 def main():
