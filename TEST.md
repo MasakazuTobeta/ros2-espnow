@@ -141,13 +141,43 @@ framing run in the normal proxy suite. Full DDS investigation data stays in
 `.runtime/`; no upstream ROS patch or investigation overlay is shipped here.
 
 The [Topic latency evaluation](docs/topic-latency.md) records event-driven USB
-handling, fixed-byte-rate queue-growth boundaries and their measurement method.
+handling, fixed-data-size queue-growth boundaries and their measurement method.
 Capacity tests query host queue diagnostics over ROS and drain between trials.
 Their command-line tool and plotting support are in `bridge_driver/tools/`;
-Matplotlib is needed only for rendering saved data. Capacity tests cover repeated
+Matplotlib is needed only for rendering saved data. Capacity tests cover fixed data sizes, historical coordinate conversion, repeated
 search ordering, fresh hint validation, censored boundaries and summary statistics.
 
 The event-driven Spinel core also tests idle-to-receive clock updates, retry and
 advertisement deadlines, duplicate expiry and LED heartbeat deadlines. Hardware
 validation covers maximum-length escaped USB frames and periodic advertising;
 UART support is compile-checked separately when Core2 hardware is unavailable.
+
+
+The [Service latency evaluation](docs/service-latency.md) covers native RCL
+request/response readiness, hidden-proxy wait-set capacity and invalidation of
+stale snapshots. Driver CTest uses the same localhost-only ROS entrypoint as the
+Python suites. Two PTY regressions set maintenance to five seconds and require
+Service data handling within 400 ms; the shared-core tests also preserve bounded
+reliable-ID cache admission and duplicate suppression.
+
+Service capacity tooling tests response-deadline failures, both USB queues,
+concurrent calls, empty opposite payloads, censored boundaries and repeated
+request/response searches without hardware. See the opt-in
+[Service capacity measurement](docs/service-capacity.md) for the physical experiment.
+
+Native firmware builds check the effective Task-WDT panic/reset settings and
+idle-task coverage on every active FreeRTOS core. The C6 LP coprocessor stays
+disabled. See [watchdog coverage](docs/firmware-bringup.md#watchdog-coverage) for
+hardware fault-injection and idle validation; these are separate from the normal
+firmware-free host test suite.
+
+Transport CTest also saturates the native serial notification queue, requires
+the outstanding transaction reply to remain admissible, and checks FIFO framing
+across partial and temporarily blocked writes. The queue remains bounded;
+draining restores notification admission.
+
+For firmware recovery changes, follow the [fault-injection requirements](docs/firmware-bringup.md#recovery-requirements).
+Exercise stalled task execution and stalled communication with a live processing
+loop separately. Require bounded recovery or an observed ESP32 restart followed
+by resumed operation, and verify that normal idle and recoverable overload do not
+cause reset loops.

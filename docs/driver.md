@@ -142,7 +142,11 @@ ros2 service call /espnow_driver/set_bootloader std_srvs/srv/SetBool '{data: fal
 Host queue diagnostics are also included as `tx_queue_depth`,
 `tx_queue_capacity`, `tx_inflight` and `tx_topic_messages`. Queue depth excludes
 the active USB transaction. The message counter counts Topic callbacks received
-from ROS since driver startup. These fields are read from host memory.
+from ROS since driver startup. These fields are read from host memory. `disconnect_count` monotonically counts
+transport failures during this driver process, including failures that recovered
+between state queries. A recovered connection can report `connected: true` and
+an empty `last_error` while retaining a nonzero count. Error logs include the
+underlying transport failure.
 
 The node also starts when the configured device is absent, so its status service
 remains available during reconnection. A Jazzy hardware test on XIAO ESP32-C6 completed two service-driven BOOT/run
@@ -152,5 +156,5 @@ The radio-disabled firmware was used, with Docker networking disabled.
 Example status JSON while the application is connected:
 
 ```json
-{"port":"/dev/ttyACM3","port_available":true,"connected":true,"switching":false,"mode":"running","bootloader":false,"mac":"02:00:00:00:00:01","info_cached":false,"profile_version":1,"radio_payload_limit":1470,"peer_limit":20,"last_error":""}
+{"port":"/dev/ttyACM3","port_available":true,"connected":true,"disconnect_count":0,"switching":false,"mode":"running","bootloader":false,"mac":"02:00:00:00:00:01","info_cached":false,"profile_version":1,"radio_payload_limit":1470,"peer_limit":20,"last_error":""}
 ```

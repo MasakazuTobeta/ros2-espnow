@@ -48,9 +48,13 @@ def arguments():
     parser.add_argument('--max-direct-p95-ms', type=float, default=10.0,
                         help='Reject baseline overhead metrics above this p95 limit')
     parser.add_argument('--domain', type=int, default=0)
-    parser.add_argument('--topic-only', action='store_true', help='Measure only Topic delivery')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--topic-only', action='store_true', help='Measure only Topic delivery')
+    selection.add_argument('--service-only', action='store_true', help='Measure only Service RTT')
     parser.add_argument('--topic-samples', type=int, default=200)
     parser.add_argument('--service-samples', type=int, default=100)
+    parser.add_argument('--service-interval', type=float, default=0.05,
+                        help='Idle seconds after each Service trial, outside measured RTT')
     parser.add_argument('--action-samples', type=int, default=30)
     parser.add_argument('--topic-interval', type=float, default=0.1)
     parser.add_argument('--topic-bytes', type=int, default=64, help='String UTF-8 bytes, minimum 32')
@@ -71,12 +75,18 @@ def validate_arguments(parser, args):
         parser.error('Sample counts, timeout and interval must be positive')
     if args.topic_bytes < 32 or args.topic_bytes > 1000 or args.warmup < 0:
         parser.error('Use 32..1000 Topic bytes and nonnegative warmup')
+    validate_service_interval(parser, args.service_interval)
     if min(args.action_result_retention, args.max_direct_p95_ms) <= 0:
         parser.error('Action retention and direct baseline limit must be positive')
     if args.ports and os.path.realpath(args.ports[0]) == os.path.realpath(args.ports[1]):
         parser.error('Source and destination must be different devices')
     if args.macs:
         validate_macs(parser, args.macs)
+
+
+def validate_service_interval(parser, interval):
+    if not math.isfinite(interval) or interval < 0:
+        parser.error('Service interval must be finite and nonnegative')
 
 
 def validate_macs(parser, macs):
@@ -229,7 +239,11 @@ class Measurements:
                                  end_ns=end, index=index, warmup=index < 0, **extra))
 
     def run(self, route, base):
-        groups = ('topics',) if self.args.topic_only else ('topics', 'services', 'actions')
+        groups = ('topics', 'services', 'actions')
+        if self.args.topic_only:
+            groups = ('topics',)
+        elif self.args.service_only:
+            groups = ('services',)
         for name in groups:
             print('MEASURING', route, name, flush=True)
             getattr(self, name)(route, base)
@@ -253,6 +267,7 @@ class Measurements:
         wait_ready(client.service_is_ready)
         for index in range(-self.args.warmup, self.args.service_samples):
             self.trial(self.service_trial, route, index, client)
+            time.sleep(self.args.service_interval)
         self.node.destroy_client(client)
 
     def trial(self, function, route, index, *arguments):

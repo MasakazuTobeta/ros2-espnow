@@ -23,4 +23,11 @@ add_executable(link-test test/link.cpp)
 target_compile_features(link-test PRIVATE cxx_std_17)
 target_link_libraries(link-test PRIVATE util)
 add_test(NAME link COMMAND link-test)
+add_executable(service-events-test test/service_events.cpp)
+target_compile_features(service-events-test PRIVATE cxx_std_17)
+target_compile_options(service-events-test PRIVATE -Wall -Wextra)
+target_link_libraries(service-events-test PRIVATE
+  rclcpp::rclcpp rcl::rcl rmw::rmw ament_index_cpp::ament_index_cpp
+  rosidl_typesupport_introspection_cpp::rosidl_typesupport_introspection_cpp ${CMAKE_DL_LIBS})
+add_test(NAME service-events COMMAND service-events-test)
 ament_package()

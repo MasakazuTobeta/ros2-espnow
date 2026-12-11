@@ -115,14 +115,16 @@ The tested 50 Hz workload does not establish a general byte-rate limit.
 
 ## Capacity boundary
 
-Keep offered Topic payload bytes per second fixed, increase publish frequency
-and reduce bytes per message accordingly. The capacity tool alternates adjacent
-integer payload lengths to conserve the byte budget and uses absolute publish
-deadlines. It rejects publisher-rate errors above 2% and ROS ingress/delivery
-mismatches. A queue snapshot is requested over ROS every 100 ms, without USB
+Keep the data size per Topic message fixed and increase publish frequency.
+The default grid is 0, 64, 128, 256, 512, 768, 896, 1,024, 1,152, 1,280 and
+1,400 data bytes per message.
+The tool uses absolute publish deadlines and rejects offered-rate errors above
+2% and ROS ingress/delivery mismatches. Historical results below used fixed
+byte rates with varying message lengths; `--loads-kbytes-sec` retains that
+method for reproduction. A queue snapshot is requested over ROS every 100 ms, without USB
 traffic. The source's host queue excludes its active USB transaction.
 
-For each fixed load, bracket a stable frequency and a growing frequency, then
+For each fixed data size, bracket a stable frequency and a growing frequency, then
 bisect to the requested frequency resolution. Fit the last 75% of each queue
 time series. Growth requires at least one queued command per second and a
 five-command net rise. Stop a strongly overloaded trial at 100 queued commands
@@ -135,13 +137,13 @@ Run in the same isolated device-mapped container as the latency tool:
 python3 /src/bridge_driver/tools/measure_topic_capacity.py measure \
   --ports /dev/bridge-source /dev/bridge-destination \
   --macs "$SOURCE_MAC" "$DESTINATION_MAC" \
-  --loads-kbytes-sec 8 12 16 20 24 28 32 36 40 \
+  --data-bytes 0 64 128 256 512 768 896 1024 1152 1280 1400 \
   --repetitions 5 --resolution-hz 2.5 \
   --output /evidence/capacity
 ```
 
 Plot saved results on a host with Matplotlib installed. Multiple result files
-can combine coarse and finer load levels:
+can combine coarse and finer data-size levels:
 
 ```bash
 python3 bridge_driver/tools/measure_topic_capacity.py plot \
@@ -149,14 +151,17 @@ python3 bridge_driver/tools/measure_topic_capacity.py plot \
   --output .runtime/site-capacity/boundary.png
 ```
 
-The PNG plots frequency thresholds horizontally and fixed payload kB/s
+The PNG plots data size per message horizontally and frequency thresholds
 vertically. Bars show the observed range of repeated bracket midpoints; the
 line connects their medians. Individual searches and the outer stable/growing
 search envelope are also shown. The CSV retains each raw bracket and repetition;
 a `-summary.csv` file adds N, median, range and sample standard deviation.
 Combine result files only when hardware, firmware and methods match.
-Data rates count String UTF-8 bytes, excluding serialization,
-USB/radio framing, ACKs and retries. Raw queue histories and publisher/delivery
+Data sizes count String UTF-8 bytes, excluding serialization,
+USB/radio framing, ACKs and retries. New trials also record serialized ROS sizes.
+For historical fixed-byte-rate results, each endpoint is redrawn at
+`data size = byte rate / endpoint frequency`; the size varies within a search
+bracket, so these are not fixed-size searches. Raw queue histories and publisher/delivery
 counts are retained in `trials.json`.
 
 ### Observed queue-growth boundary
@@ -248,11 +253,11 @@ an indefinitely lossless throughput limit.
 The root `pytest` suite can repeat the basic two-board checks automatically;
 see the [hardware test notice and discovery rules](../TEST.md#automatic-hardware-tests-and-consent).
 
-## Repeated capacity measurements
+## Historical repeated capacity measurements
 
-For variability, halve the payload-rate grid to 4 kB/s (8 through 40 kB/s),
-use 2.5 Hz frequency brackets and repeat the entire boundary search five times
-per load. Full runs can take tens of minutes; use `--repetitions 1` for a quick
+The recorded evaluation halved the byte-rate grid to 4 kB/s (8 through
+40 kB/s), used 2.5 Hz frequency brackets and repeated each boundary search
+five times per load. Full runs can take tens of minutes; use `--repetitions 1` for a quick
 check without a variability estimate. Alternate ascending and descending load
 order between rounds. Each
 search tests its endpoints again; a previous bracket is only an initial hint.
@@ -283,25 +288,35 @@ python3 bridge_driver/tools/measure_topic_capacity.py plot \
   --output .runtime/topic-capacity.png
 ```
 
-The same two XIAO C6 boards and event-driven firmware completed five searches
-per load in one driver session. All 45 searches were bounded. The 372 trials
-passed offered-byte-rate, ROS-ingress and delivery-count checks, with
-849,492 matching transmitted/received messages. Both boards passed cleanup.
+Each search now fixes the data size per Topic message and varies frequency.
+The eleven sizes cover 0–1,400 bytes with five searches each; the published
+figure replaces the previous fixed-byte-rate experiment. ASCII data sizes
+exclude the nine-byte CDR String overhead and transport framing.
 
-| Fixed payload | Median threshold | Observed midpoint range | Sample SD |
+The two XIAO C6 boards completed all 55 bounded searches and 413 trials, with
+474,140 matching published/received messages. The frequency brackets are at
+most 2.5 Hz wide. Trials last eight seconds; marginal growth is checked again
+for sixteen seconds. ROS ingress, fixed-size accounting and cleanup passed.
+
+| Data bytes per message | Median threshold | Observed midpoint range | Sample SD |
 | --- | ---: | ---: | ---: |
-| 8 kB/s | 378.5 Hz | 367.0–385.6 Hz | 7.4 Hz |
-| 12 kB/s | 355.0 Hz | 352.8–356.1 Hz | 1.4 Hz |
-| 16 kB/s | 330.5 Hz | 318.8–340.0 Hz | 8.6 Hz |
-| 20 kB/s | 310.1 Hz | 298.8–322.7 Hz | 8.8 Hz |
-| 24 kB/s | 292.6 Hz | 283.8–297.2 Hz | 5.0 Hz |
-| 28 kB/s | 266.7 Hz | 262.5–283.8 Hz | 8.8 Hz |
-| 32 kB/s | 247.3 Hz | 245.0–251.2 Hz | 2.4 Hz |
-| 36 kB/s | 218.8 Hz | 212.6–229.0 Hz | 6.3 Hz |
-| 40 kB/s | 203.1 Hz | 200.1–203.8 Hz | 1.5 Hz |
+| 0 | 385.6 Hz | 332.1–392.5 Hz | 25.3 Hz |
+| 64 | 287.1 Hz | 285.8–293.3 Hz | 3.2 Hz |
+| 128 | 234.0 Hz | 213.9–242.0 Hz | 13.0 Hz |
+| 256 | 169.1 Hz | 164.0–175.3 Hz | 4.1 Hz |
+| 512 | 109.6 Hz | 102.1–114.6 Hz | 5.1 Hz |
+| 768 | 82.6 Hz | 77.6–86.4 Hz | 3.2 Hz |
+| 896 | 74.7 Hz | 70.0–77.2 Hz | 2.8 Hz |
+| 1024 | 65.3 Hz | 60.3–69.1 Hz | 3.4 Hz |
+| 1152 | 59.3 Hz | 56.8–60.7 Hz | 1.7 Hz |
+| 1280 | 58.0 Hz | 56.8–59.3 Hz | 1.0 Hz |
+| 1400 | 51.5 Hz | 51.5–52.8 Hz | 0.7 Hz |
 
-Each row has N=5 on this board pair; these are repeated searches, not five
-independent hardware setups. Midpoint range widths varied from about 3 to
-24 Hz, so a single threshold line hides meaningful variation. The shaded search
-envelope additionally includes the at-most-2.5 Hz bracket width. Neither
-interval is a confidence interval or a guaranteed operating limit.
+N=5 represents repeated searches on one board pair. The range and shaded search
+envelope describe observed variation and finite search resolution, rather than
+confidence intervals or guaranteed operating limits. Small-message results
+show substantial variation; the curve does not imply a universal fixed ceiling.
+
+These Topic measurements used the production 128-entry history firmware before
+Task-WDT panic/reset was enabled. The Service capacity benchmark uses a separate
+measurement firmware with a larger history; its profile is recorded separately.

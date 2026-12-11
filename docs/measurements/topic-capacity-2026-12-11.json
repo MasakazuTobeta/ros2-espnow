@@ -1,316 +1,476 @@
 {
   "boundaries": [
     {
-      "load_B_sec": 8000.0,
+      "data_bytes": 0,
       "repetition": 1,
-      "stable_hz": 365.9375,
-      "growing_hz": 368.125
+      "stable_hz": 385.9375,
+      "growing_hz": 387.5,
+      "trial_start": 0,
+      "trial_end": 17
     },
     {
-      "load_B_sec": 12000.0,
+      "data_bytes": 64,
       "repetition": 1,
-      "stable_hz": 355.0,
-      "growing_hz": 357.1875
+      "stable_hz": 285.01220703125,
+      "growing_hz": 286.5814208984375,
+      "trial_start": 17,
+      "trial_end": 29
     },
     {
-      "load_B_sec": 16000.0,
+      "data_bytes": 128,
       "repetition": 1,
-      "stable_hz": 317.5,
-      "growing_hz": 320.0
+      "stable_hz": 213.24763536453247,
+      "growing_hz": 215.5976104736328,
+      "trial_start": 29,
+      "trial_end": 40
     },
     {
-      "load_B_sec": 20000.0,
+      "data_bytes": 256,
       "repetition": 1,
-      "stable_hz": 297.5,
-      "growing_hz": 300.0
+      "stable_hz": 167.44405991397798,
+      "growing_hz": 169.2364241555333,
+      "trial_start": 40,
+      "trial_end": 50
     },
     {
-      "load_B_sec": 24000.0,
+      "data_bytes": 512,
       "repetition": 1,
-      "stable_hz": 282.5,
-      "growing_hz": 285.0
+      "stable_hz": 108.88468819441186,
+      "growing_hz": 110.3170338353084,
+      "trial_start": 50,
+      "trial_end": 59
     },
     {
-      "load_B_sec": 28000.0,
+      "data_bytes": 768,
       "repetition": 1,
-      "stable_hz": 282.5,
-      "growing_hz": 285.0
+      "stable_hz": 85.39753421450229,
+      "growing_hz": 87.34442266785948,
+      "trial_start": 59,
+      "trial_end": 67
     },
     {
-      "load_B_sec": 32000.0,
+      "data_bytes": 896,
       "repetition": 1,
-      "stable_hz": 250.0,
-      "growing_hz": 252.5
+      "stable_hz": 73.94784152160291,
+      "growing_hz": 75.53176305974637,
+      "trial_start": 67,
+      "trial_end": 76
     },
     {
-      "load_B_sec": 36000.0,
+      "data_bytes": 1024,
       "repetition": 1,
-      "stable_hz": 217.5,
-      "growing_hz": 220.0
+      "stable_hz": 67.12014259354852,
+      "growing_hz": 68.52232700434031,
+      "trial_start": 76,
+      "trial_end": 85
     },
     {
-      "load_B_sec": 40000.0,
+      "data_bytes": 1152,
       "repetition": 1,
-      "stable_hz": 202.5,
-      "growing_hz": 205.0
+      "stable_hz": 59.88041686160935,
+      "growing_hz": 61.17449865534286,
+      "trial_start": 85,
+      "trial_end": 96
     },
     {
-      "load_B_sec": 40000.0,
+      "data_bytes": 1280,
+      "repetition": 1,
+      "stable_hz": 58.0274577584761,
+      "growing_hz": 60.5274577584761,
+      "trial_start": 96,
+      "trial_end": 100
+    },
+    {
+      "data_bytes": 1400,
+      "repetition": 1,
+      "stable_hz": 50.35043442876184,
+      "growing_hz": 52.67160498371422,
+      "trial_start": 100,
+      "trial_end": 108
+    },
+    {
+      "data_bytes": 1400,
       "repetition": 2,
-      "stable_hz": 202.4765625,
-      "growing_hz": 203.75
+      "stable_hz": 51.51101970623803,
+      "growing_hz": 54.01101970623803,
+      "trial_start": 108,
+      "trial_end": 112
     },
     {
-      "load_B_sec": 36000.0,
+      "data_bytes": 1280,
       "repetition": 2,
-      "stable_hz": 211.9140625,
-      "growing_hz": 213.28125
+      "stable_hz": 56.7774577584761,
+      "growing_hz": 59.2774577584761,
+      "trial_start": 112,
+      "trial_end": 117
     },
     {
-      "load_B_sec": 32000.0,
+      "data_bytes": 1152,
       "repetition": 2,
-      "stable_hz": 244.96875,
-      "growing_hz": 246.5390625
+      "stable_hz": 58.0274577584761,
+      "growing_hz": 60.5274577584761,
+      "trial_start": 117,
+      "trial_end": 122
     },
     {
-      "load_B_sec": 28000.0,
+      "data_bytes": 1024,
       "repetition": 2,
-      "stable_hz": 266.071044921875,
-      "growing_hz": 267.345703125
+      "stable_hz": 67.82123479894442,
+      "growing_hz": 70.32123479894442,
+      "trial_start": 122,
+      "trial_end": 127
     },
     {
-      "load_B_sec": 24000.0,
+      "data_bytes": 896,
       "repetition": 2,
-      "stable_hz": 290.84375,
-      "growing_hz": 292.6171875
+      "stable_hz": 72.23980229067465,
+      "growing_hz": 74.73980229067465,
+      "trial_start": 127,
+      "trial_end": 131
     },
     {
-      "load_B_sec": 20000.0,
+      "data_bytes": 768,
       "repetition": 2,
-      "stable_hz": 304.3515625,
-      "growing_hz": 306.21875
+      "stable_hz": 81.37097844118088,
+      "growing_hz": 83.87097844118088,
+      "trial_start": 131,
+      "trial_end": 135
     },
     {
-      "load_B_sec": 16000.0,
+      "data_bytes": 512,
       "repetition": 2,
-      "stable_hz": 328.7109375,
-      "growing_hz": 330.703125
+      "stable_hz": 107.10086101486013,
+      "growing_hz": 109.60086101486013,
+      "trial_start": 135,
+      "trial_end": 140
     },
     {
-      "load_B_sec": 12000.0,
+      "data_bytes": 256,
       "repetition": 2,
-      "stable_hz": 353.1031188964844,
-      "growing_hz": 354.7027587890625
+      "stable_hz": 163.31382254847995,
+      "growing_hz": 164.74616818937648,
+      "trial_start": 140,
+      "trial_end": 150
     },
     {
-      "load_B_sec": 8000.0,
+      "data_bytes": 128,
       "repetition": 2,
-      "stable_hz": 376.20703125,
-      "growing_hz": 378.5009765625
+      "stable_hz": 233.1365368515253,
+      "growing_hz": 234.85077609308064,
+      "trial_start": 150,
+      "trial_end": 161
     },
     {
-      "load_B_sec": 8000.0,
+      "data_bytes": 64,
+      "repetition": 2,
+      "stable_hz": 288.4468388557434,
+      "growing_hz": 290.79681396484375,
+      "trial_start": 161,
+      "trial_end": 171
+    },
+    {
+      "data_bytes": 0,
+      "repetition": 2,
+      "stable_hz": 391.71875,
+      "growing_hz": 393.345947265625,
+      "trial_start": 171,
+      "trial_end": 182
+    },
+    {
+      "data_bytes": 0,
       "repetition": 3,
-      "stable_hz": 377.35400390625,
-      "growing_hz": 379.71246643066405
+      "stable_hz": 384.7969627380371,
+      "growing_hz": 386.38888597488403,
+      "trial_start": 182,
+      "trial_end": 193
     },
     {
-      "load_B_sec": 12000.0,
+      "data_bytes": 64,
       "repetition": 3,
-      "stable_hz": 353.90293884277344,
-      "growing_hz": 356.1148322105408
+      "stable_hz": 284.6218264102936,
+      "growing_hz": 287.1218264102936,
+      "trial_start": 193,
+      "trial_end": 197
     },
     {
-      "load_B_sec": 16000.0,
+      "data_bytes": 128,
       "repetition": 3,
-      "stable_hz": 337.94970703125,
-      "growing_hz": 340.0103759765625
+      "stable_hz": 235.10313058992324,
+      "growing_hz": 237.0483935311131,
+      "trial_start": 197,
+      "trial_end": 207
     },
     {
-      "load_B_sec": 20000.0,
+      "data_bytes": 256,
       "repetition": 3,
-      "stable_hz": 309.101220703125,
-      "growing_hz": 311.0092529296875
+      "stable_hz": 170.35054220774796,
+      "growing_hz": 171.67108904656772,
+      "trial_start": 207,
+      "trial_end": 217
     },
     {
-      "load_B_sec": 24000.0,
+      "data_bytes": 512,
       "repetition": 3,
-      "stable_hz": 291.73046875,
-      "growing_hz": 293.5537841796875
+      "stable_hz": 113.35086101486013,
+      "growing_hz": 115.12196821821732,
+      "trial_start": 217,
+      "trial_end": 226
     },
     {
-      "load_B_sec": 28000.0,
+      "data_bytes": 768,
       "repetition": 3,
-      "stable_hz": 261.70759201049805,
-      "growing_hz": 263.37451934814453
+      "stable_hz": 80.12097844118088,
+      "growing_hz": 82.62097844118088,
+      "trial_start": 226,
+      "trial_end": 231
     },
     {
-      "load_B_sec": 32000.0,
+      "data_bytes": 896,
       "repetition": 3,
-      "stable_hz": 244.2179443359375,
-      "growing_hz": 245.75390625
+      "stable_hz": 75.98980229067465,
+      "growing_hz": 78.48980229067465,
+      "trial_start": 231,
+      "trial_end": 235
     },
     {
-      "load_B_sec": 36000.0,
+      "data_bytes": 1024,
       "repetition": 3,
-      "stable_hz": 216.5838623046875,
-      "growing_hz": 217.91259765625
+      "stable_hz": 64.07123479894442,
+      "growing_hz": 66.57123479894442,
+      "trial_start": 235,
+      "trial_end": 239
     },
     {
-      "load_B_sec": 40000.0,
+      "data_bytes": 1152,
       "repetition": 3,
-      "stable_hz": 200.49502410888672,
-      "growing_hz": 202.3198699951172
+      "stable_hz": 56.7774577584761,
+      "growing_hz": 59.2774577584761,
+      "trial_start": 239,
+      "trial_end": 243
     },
     {
-      "load_B_sec": 40000.0,
+      "data_bytes": 1280,
+      "repetition": 3,
+      "stable_hz": 55.5274577584761,
+      "growing_hz": 58.0274577584761,
+      "trial_start": 243,
+      "trial_end": 247
+    },
+    {
+      "data_bytes": 1400,
+      "repetition": 3,
+      "stable_hz": 50.26101970623803,
+      "growing_hz": 52.76101970623803,
+      "trial_start": 247,
+      "trial_end": 251
+    },
+    {
+      "data_bytes": 1400,
       "repetition": 4,
-      "stable_hz": 202.66624359607695,
-      "growing_hz": 203.92504014015196
+      "stable_hz": 51.51101970623803,
+      "growing_hz": 54.01101970623803,
+      "trial_start": 251,
+      "trial_end": 255
     },
     {
-      "load_B_sec": 36000.0,
+      "data_bytes": 1280,
       "repetition": 4,
-      "stable_hz": 228.1106414794922,
-      "growing_hz": 229.89275586605072
+      "stable_hz": 56.7774577584761,
+      "growing_hz": 59.2774577584761,
+      "trial_start": 255,
+      "trial_end": 259
     },
     {
-      "load_B_sec": 32000.0,
+      "data_bytes": 1152,
       "repetition": 4,
-      "stable_hz": 246.51708732604982,
-      "growing_hz": 248.04824935913086
+      "stable_hz": 55.5274577584761,
+      "growing_hz": 58.0274577584761,
+      "trial_start": 259,
+      "trial_end": 264
     },
     {
-      "load_B_sec": 28000.0,
+      "data_bytes": 1024,
       "repetition": 4,
-      "stable_hz": 272.38634526729584,
-      "growing_hz": 274.0272268652916
+      "stable_hz": 62.82123479894442,
+      "growing_hz": 65.32123479894442,
+      "trial_start": 264,
+      "trial_end": 269
     },
     {
-      "load_B_sec": 24000.0,
+      "data_bytes": 896,
       "repetition": 4,
-      "stable_hz": 296.30015304565427,
-      "growing_hz": 298.12916633605954
+      "stable_hz": 69.26858009354852,
+      "growing_hz": 70.70982700434031,
+      "trial_start": 269,
+      "trial_end": 277
     },
     {
-      "load_B_sec": 20000.0,
+      "data_bytes": 768,
       "repetition": 4,
-      "stable_hz": 321.6823081970215,
-      "growing_hz": 323.620153427124
+      "stable_hz": 76.37097844118088,
+      "growing_hz": 78.87097844118088,
+      "trial_start": 277,
+      "trial_end": 281
     },
     {
-      "load_B_sec": 16000.0,
+      "data_bytes": 512,
       "repetition": 4,
-      "stable_hz": 338.98004150390625,
-      "growing_hz": 341.0986667633057
+      "stable_hz": 101.06254381108798,
+      "growing_hz": 103.08186278947139,
+      "trial_start": 281,
+      "trial_end": 290
     },
     {
-      "load_B_sec": 12000.0,
+      "data_bytes": 256,
       "repetition": 4,
-      "stable_hz": 355.0088855266571,
-      "growing_hz": 357.2276910611987
+      "stable_hz": 174.55760613007067,
+      "growing_hz": 176.01081562715785,
+      "trial_start": 290,
+      "trial_end": 300
     },
     {
-      "load_B_sec": 8000.0,
+      "data_bytes": 128,
       "repetition": 4,
-      "stable_hz": 383.26490060806276,
-      "growing_hz": 385.63073332786564
+      "stable_hz": 241.07576206051817,
+      "growing_hz": 242.95916645161597,
+      "trial_start": 300,
+      "trial_end": 311
     },
     {
-      "load_B_sec": 8000.0,
-      "repetition": 5,
-      "stable_hz": 384.4478169679642,
-      "growing_hz": 386.85061582401397
+      "data_bytes": 64,
+      "repetition": 4,
+      "stable_hz": 285.8718264102936,
+      "growing_hz": 288.3718264102936,
+      "trial_start": 311,
+      "trial_end": 316
     },
     {
-      "load_B_sec": 12000.0,
-      "repetition": 5,
-      "stable_hz": 351.6668096902538,
-      "growing_hz": 353.89254899209084
+      "data_bytes": 0,
+      "repetition": 4,
+      "stable_hz": 359.2966021411121,
+      "growing_hz": 360.8614182518795,
+      "trial_start": 316,
+      "trial_end": 327
     },
     {
-      "load_B_sec": 16000.0,
+      "data_bytes": 0,
       "repetition": 5,
-      "stable_hz": 329.41312431693075,
-      "growing_hz": 331.5383702802658
+      "stable_hz": 331.3805053741544,
+      "growing_hz": 332.84565775773444,
+      "trial_start": 327,
+      "trial_end": 338
     },
     {
-      "load_B_sec": 20000.0,
+      "data_bytes": 64,
       "repetition": 5,
-      "stable_hz": 310.55180965662,
-      "growing_hz": 312.5683798491955
+      "stable_hz": 292.1218264102936,
+      "growing_hz": 294.404028179124,
+      "trial_start": 338,
+      "trial_end": 348
     },
     {
-      "load_B_sec": 24000.0,
+      "data_bytes": 128,
       "repetition": 5,
-      "stable_hz": 293.4994764447212,
-      "growing_hz": 295.3570680677891
+      "stable_hz": 212.88233228455812,
+      "growing_hz": 214.89028122405867,
+      "trial_start": 348,
+      "trial_end": 357
     },
     {
-      "load_B_sec": 28000.0,
+      "data_bytes": 256,
       "repetition": 5,
-      "stable_hz": 262.3212031839648,
-      "growing_hz": 264.7757954025292
+      "stable_hz": 168.39144769870086,
+      "growing_hz": 169.87804309619003,
+      "trial_start": 357,
+      "trial_end": 366
     },
     {
-      "load_B_sec": 32000.0,
+      "data_bytes": 512,
       "repetition": 5,
-      "stable_hz": 246.31672041937708,
-      "growing_hz": 248.53840064276753
+      "stable_hz": 113.76421600654716,
+      "growing_hz": 115.43721918311402,
+      "trial_start": 366,
+      "trial_end": 375
     },
     {
-      "load_B_sec": 36000.0,
+      "data_bytes": 768,
       "repetition": 5,
-      "stable_hz": 223.27665620595218,
-      "growing_hz": 224.707916822657
+      "stable_hz": 82.62097844118088,
+      "growing_hz": 83.91193122932432,
+      "trial_start": 375,
+      "trial_end": 384
     },
     {
-      "load_B_sec": 40000.0,
+      "data_bytes": 896,
       "repetition": 5,
-      "stable_hz": 199.4838485830873,
-      "growing_hz": 200.754446344763
+      "stable_hz": 74.98920354894442,
+      "growing_hz": 77.33261615984893,
+      "trial_start": 384,
+      "trial_end": 392
+    },
+    {
+      "data_bytes": 1024,
+      "repetition": 5,
+      "stable_hz": 59.07123479894442,
+      "growing_hz": 61.57123479894442,
+      "trial_start": 392,
+      "trial_end": 396
+    },
+    {
+      "data_bytes": 1152,
+      "repetition": 5,
+      "stable_hz": 59.53441220352373,
+      "growing_hz": 61.7774577584761,
+      "trial_start": 396,
+      "trial_end": 403
+    },
+    {
+      "data_bytes": 1280,
+      "repetition": 5,
+      "stable_hz": 55.5274577584761,
+      "growing_hz": 58.0274577584761,
+      "trial_start": 403,
+      "trial_end": 407
+    },
+    {
+      "data_bytes": 1400,
+      "repetition": 5,
+      "stable_hz": 50.26101970623803,
+      "growing_hz": 52.76101970623803,
+      "trial_start": 407,
+      "trial_end": 413
     }
   ],
   "resolution_hz": 2.5,
+  "search_mode": "fixed_data_size",
   "duration": 8.0,
   "minimum_growth": 1.0,
   "repetitions": 5,
   "complete": true,
-  "measurement": {
+  "method": {
     "date": "2026-12-11",
-    "time_zone": "Asia/Seoul",
-    "started_at_utc": "2026-12-10T15:14:43Z",
-    "finished_at_utc": "2026-12-10T16:09:44.354478+00:00",
-    "source_revision": "661a089fa98eaf5783e66656f4f63977f34ed363",
-    "board_model": "XIAO ESP32-C6",
-    "board_count": 2,
-    "setup": "Two USB-connected boards on one Linux host",
-    "firmware_application_sha256": "56d5654c02adeefd5a3a18a5d4ee1e9a19d17ad16563016dc6bcab69ca179099",
+    "board": "Two XIAO ESP32-C6 on one Linux host",
     "ros_distribution": "jazzy",
-    "rmw": "rmw_fastrtps_cpp",
     "docker_network": "none",
     "ros_discovery_range": "LOCALHOST",
-    "radio_payload_limit_bytes": 1470,
-    "usb_read_buffer_bytes": 1024,
-    "freertos_hz": 1000,
-    "payload": "ASCII std_msgs/msg/String; offered byte rates exclude serialization and framing; 1 kB = 1000 bytes",
-    "clock": "time.monotonic on one Linux host",
-    "queue_sample_interval_seconds": 0.1,
-    "growth_minimum_net_commands": 5,
+    "base_commit": "bff8918109f2ac487c5decdeb02e307de56f03a0",
+    "driver_binary_sha256": "ee682783f8c66242af6e793c3a0dfb3a5e953b66ec4ba5aeb915316da5d03388",
+    "image": "sha256:ca961fff34ccf9001025fda5f6a175726040dcc5d9e6d50f47c1cb54a78647ee",
+    "firmware_sha256": "39710fc5340608475538b671a975f013de2a1f24f702437b453babaefc1a8c39",
+    "task_wdt_panic": false,
+    "search": "Fix ASCII String data size, vary publish frequency; no coordinate conversion",
+    "data_size_excludes": "9 bytes CDR String overhead, bridge framing, radio framing",
+    "duplicate_cache": {
+      "capacity": 128,
+      "admitted": 103,
+      "retention_ms": 2000
+    },
     "overload_guard_commands": 100,
-    "marginal_trial_duration_seconds": 16,
-    "completed_searches": 45,
-    "completed_trials": 372,
-    "published_messages": 849492,
-    "received_messages": 849492,
-    "byte_rate_tolerance_percent": 2,
-    "quality_checks": [
-      "Offered byte rate within tolerance",
-      "All offered messages admitted by ROS ingress",
-      "Received count matches published count",
-      "Five bounded searches at every load",
-      "All frequency brackets at most 2.5 Hz",
-      "Advertisements disabled and peers purged after measurement"
-    ]
+    "queue_sample_seconds": 0.1,
+    "marginal_duration_seconds": 16,
+    "completed_trials": 413,
+    "published_messages": 474140,
+    "received_messages": 474140,
+    "note": "Measured before enabling Task-WDT panic/reset; Service benchmark uses a different firmware profile"
   }
 }

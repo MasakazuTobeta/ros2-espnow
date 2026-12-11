@@ -1,4 +1,4 @@
-"""Find Topic frequency limits at constant offered payload byte rates."""
+"""Find Topic frequency limits for fixed data sizes."""
 import argparse
 import json
 import math
@@ -7,16 +7,19 @@ from pathlib import Path
 import time
 import uuid
 
-from topic_capacity import payload_size, plot_boundary, queue_growth, repeated_boundaries, verdict
+from topic_capacity import (add_data_arguments, measurement_settings, payload_size, plot_boundary,
+                            queue_growth, repeated_boundaries, repeated_size_boundaries,
+                            setting_record, validate_data_arguments, verdict)
 
 
 class QueueSampler:
-    def __init__(self, client):
+    def __init__(self, client, disconnect_count=None):
         self.client = client
         self.future = None
         self.next_request = 0
         self.request_time = 0
         self.samples = []
+        self.disconnect_count = disconnect_count
 
     def poll(self):
         from std_srvs.srv import Trigger
@@ -25,6 +28,7 @@ class QueueSampler:
             info = json.loads(self.future.result().message)
             if not info['connected']:
                 raise RuntimeError('Source bridge disconnected during measurement')
+            self.check_disconnects(info)
             self.samples.append(dict(t=now, depth=info['tx_queue_depth']))
             self.future = None
         if self.future is not None and now - self.request_time > 2:
@@ -33,6 +37,13 @@ class QueueSampler:
             self.future = self.client.call_async(Trigger.Request())
             self.next_request = now + 0.1
             self.request_time = now
+
+    def check_disconnects(self, info):
+        count = info.get('disconnect_count', 0)
+        if self.disconnect_count is None:
+            self.disconnect_count = count
+        if count != self.disconnect_count:
+            raise RuntimeError('Bridge reconnected during measurement; discard this run')
 
 
 class Experiment:
@@ -94,7 +105,7 @@ class Experiment:
         end = start + duration
         sent = total_bytes = 0
         while time.monotonic() < end:
-            size = payload_size(sent, load, frequency)
+            size = load if self.args.data_bytes is not None else payload_size(sent, load, frequency)
             self.publisher.publish(String(data='x' * size))
             total_bytes += size
             sent += 1
@@ -109,22 +120,23 @@ class Experiment:
         seconds = self.args.duration if duration is None else duration
         before = self.drain()
         received_before = self.received
-        sampler = QueueSampler(self.client)
+        sampler = QueueSampler(self.client, before.get('disconnect_count', 0))
         guard = min(100, before['tx_queue_capacity'] // 2)
         published = self.publish(load, frequency, sampler, guard, seconds)
         sampler.poll()
         after = self.drain()
+        sampler.check_disconnects(after)
         if after['tx_topic_messages'] - before['tx_topic_messages'] != published['sent']:
             raise RuntimeError('ROS ingress dropped data; queue threshold is not valid')
         actual_load = published['published_bytes'] / published['elapsed']
-        if abs(actual_load / load - 1) > 0.02:
-            raise RuntimeError('Publisher did not maintain the fixed byte rate')
+        self.check_rate(load, frequency, published)
         received = self.received - received_before
         if received != published['sent']:
             raise RuntimeError('End-to-end delivery mismatch; repeat under healthy link conditions')
-        result = dict(load_B_sec=load, frequency_hz=frequency, actual_B_sec=actual_load,
+        result = dict(**setting_record(self.args, load), frequency_hz=frequency, actual_B_sec=actual_load,
                       received=received, samples=sampler.samples,
                       guard=guard, requested_duration=seconds, **published, **queue_growth(sampler.samples))
+        result.update(self.serialized_sizes(load, frequency))
         result['verdict'] = verdict(sampler.samples, guard)
         self.trials.append(result)
         (self.args.output / 'trials.json').write_text(json.dumps(self.trials, indent=2))
@@ -135,6 +147,24 @@ class Experiment:
         return result
 
 
+    def check_rate(self, setting, frequency, published):
+        actual_hz = published['sent'] / published['elapsed']
+        if self.args.data_bytes is not None:
+            ratio = actual_hz / frequency
+        else:
+            ratio = published['published_bytes'] / published['elapsed'] / setting
+        if abs(ratio - 1) > 0.02:
+            raise RuntimeError('Publisher did not maintain the requested offered rate')
+
+    def serialized_sizes(self, setting, frequency):
+        from rclpy.serialization import serialize_message
+        from std_msgs.msg import String
+        size = setting if self.args.data_bytes is not None else setting / frequency
+        lengths = [len(serialize_message(String(data='x' * length)))
+                   for length in {math.floor(size), math.ceil(size)}]
+        return dict(message_cdr_bytes_min=min(lengths), message_cdr_bytes_max=max(lengths))
+
+
 def measure(args):
     from measure_latency import (Runtime, cleanup_ports, environment, hold_ports,
                                  start_drivers, stop_processes, verify_devices)
@@ -142,6 +172,7 @@ def measure(args):
     os.environ['ROS_DOMAIN_ID'] = str(args.domain)
     runtime = Runtime('topic_capacity', args.domain, single=True)
     metadata = environment(args)
+    metadata['clock'] = 'time.monotonic seconds; shared Linux host'
     metadata['executor'] = 'SingleThreadedExecutor; main thread publishes on absolute deadlines'
     (args.output / 'environment.json').write_text(json.dumps(metadata, indent=2))
     prefix = '/capacity_' + uuid.uuid4().hex[:8]
@@ -153,12 +184,13 @@ def measure(args):
         experiment = Experiment(runtime, prefix, args)
         experiment.probe()
         result = dict(boundaries=[], resolution_hz=args.resolution_hz,
+                      search_mode='fixed_data_size' if args.data_bytes is not None else 'fixed_byte_rate',
                       duration=args.duration, minimum_growth=1.0,
                       repetitions=args.repetitions, complete=False)
         trial_start = 0
-        searches = repeated_boundaries([load * 1000 for load in args.loads_kbytes_sec],
-                                       experiment.trial, args.repetitions,
-                                       args.resolution_hz, args.max_frequency)
+        search = repeated_size_boundaries if args.data_bytes is not None else repeated_boundaries
+        searches = search(measurement_settings(args), experiment.trial, args.repetitions,
+                          args.resolution_hz, args.max_frequency)
         for point in searches:
             point.update(trial_start=trial_start, trial_end=len(experiment.trials))
             trial_start = len(experiment.trials)
@@ -192,8 +224,7 @@ def arguments():
     run.add_argument('--driver', type=Path)
     run.add_argument('--domain', type=int, default=0)
     run.add_argument('--timeout', type=float, default=5)
-    run.add_argument('--loads-kbytes-sec', nargs='+', type=float, default=list(range(8, 41, 4)),
-                     help='Fixed UTF-8 payload byte rates in decimal kB/s')
+    add_data_arguments(run)
     run.add_argument('--duration', type=float, default=8)
     run.add_argument('--resolution-hz', type=float, default=2.5)
     run.add_argument('--repetitions', type=int, default=5, help='Boundary searches per load')
@@ -212,14 +243,15 @@ def validate_arguments(parser, args):
     validate_macs(parser, args.macs)
     if os.path.realpath(args.ports[0]) == os.path.realpath(args.ports[1]):
         parser.error('Select two distinct devices')
-    values = [*args.loads_kbytes_sec, args.resolution_hz, args.duration, args.max_frequency]
+    validate_data_arguments(parser, args)
+    values = [*(args.loads_kbytes_sec or []), args.resolution_hz, args.duration, args.max_frequency]
     if not all(math.isfinite(value) and value > 0 for value in values):
         parser.error('Measurement settings must be finite and positive')
     if args.repetitions < 1:
         parser.error('Use at least one repetition')
     if args.duration < 2:
         parser.error('Use positive loads/resolution and at least two seconds per trial')
-    if args.max_frequency < max(40, max(args.loads_kbytes_sec)):
+    if args.loads_kbytes_sec is not None and args.max_frequency < max(40, max(args.loads_kbytes_sec)):
         parser.error('Maximum frequency cannot carry the requested loads in 1,000-byte messages')
 
 

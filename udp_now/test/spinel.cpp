@@ -94,6 +94,39 @@ void asynchronous_completion()
     require(response == bridge::Bytes({0x81,6,0,0}));
 }
 
+void queued_host_send_has_a_deadline()
+{
+    bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2};
+    unsigned requests = 0;
+    std::vector<bridge::Bytes> replies;
+    bridge::NetworkCore core(local, [&](const auto &, const auto &wire) {
+        if (bridge::parse_radio(wire).function == 0x301) ++requests;
+        return true;
+    }, [&](const auto &value) {
+        if (value[0] == 0x82) replies.push_back(value);
+        return true;
+    }, true);
+    core.usb(command(4, bridge::peers_property, peer));
+    auto wire = bridge::radio_frame(0, 0x301, local, bridge::Bytes(16));
+    auto value = peer;
+    bridge::number(value, wire.size(), 2);
+    value.insert(value.end(), wire.begin(), wire.end());
+    auto request = command(3, bridge::stream_property, value);
+    request[0] = 0x82;
+    core.usb(request);
+    for (unsigned now = 1; now <= 500; ++now) {
+        core.receive(peer, bridge::radio_frame(0, 0x301, peer, bridge::Bytes(16)));
+        core.tick(now);
+        core.radio_complete(true);
+    }
+    require(replies == std::vector<bridge::Bytes>({{0x82, 6, 0, 12}}));
+    for (unsigned now = 501; now <= 2500; ++now) {
+        core.tick(now);
+        core.radio_complete(true);
+    }
+    require(requests == 0 && replies.size() == 1);
+}
+
 void hardware_control_failure()
 {
     bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2}, response;
@@ -162,6 +195,32 @@ void retry_deadline_after_idle()
     require(sends == 2 && core.next_deadline() == 9200);
 }
 
+void duplicate_cache_admission()
+{
+    static_assert(bridge::duplicate_capacity == 128);
+    bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2};
+    unsigned forwarded = 0, acks = 0;
+    bridge::NetworkCore core(local, [&](const auto &, const auto &) { ++acks; return true; },
+        [&](const auto &) { ++forwarded; return true; });
+    auto receive = [&](unsigned id, uint64_t now = 0) {
+        core.update_time(now);
+        bridge::Bytes payload;
+        bridge::number(payload, id, 8, true);
+        core.receive(peer, bridge::radio_frame(0, 0x301, peer, payload));
+        core.tick(now);
+    };
+    for (unsigned id = 0; id < 104; ++id) receive(id);
+    require(forwarded == 103 && acks == 103);
+    receive(0, 1999);
+    require(forwarded == 103 && acks == 104);
+    receive(103, 1999);
+    require(forwarded == 103 && acks == 104);
+    receive(103, 2000);
+    require(forwarded == 104 && acks == 105);
+    receive(103, 2000);
+    require(forwarded == 104 && acks == 106);
+}
+
 void activity_led()
 {
     bridge::StatusLed led;
@@ -181,8 +240,10 @@ int main()
 {
     idle_deadlines();
     retry_deadline_after_idle();
+    duplicate_cache_admission();
     activity_led();
     asynchronous_completion();
+    queued_host_send_has_a_deadline();
     hardware_control_failure();
     scheduling();
     rejected_request_is_never_retried();

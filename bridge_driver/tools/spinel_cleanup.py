@@ -1,5 +1,7 @@
 """Stop benchmark advertising and purge peers without resetting a USB device."""
 import os
+import json
+from pathlib import Path
 import select
 import struct
 import time
@@ -73,3 +75,34 @@ def disable_radio(descriptor):
     config = exchange(descriptor, 2, 2000002)
     exchange(descriptor, 3, 2000002, b'\x00' + config[1:4])
     exchange(descriptor, 3, 2000001)
+
+
+def parse_radio_stats(data):
+    if len(data) not in (25, 53):
+        raise ValueError('Unsupported radio statistics layout')
+    names = ['channel', 'tx_queue_depth', 'rx_queue_depth', 'tx_ok', 'tx_failed',
+             'rx_count', 'tx_drops', 'rx_drops']
+    result = dict(zip(names, struct.unpack('<BHH5I', data[:25])))
+    if len(data) == 53:
+        extended = ['duplicate_capacity', 'duplicate_peak', 'duplicate_rejections',
+                    'minimum_free_heap', 'allocation_failures', 'uptime_ms']
+        result.update(zip(extended, struct.unpack('<5IQ', data[25:])))
+    return result
+
+
+def capture_radio_stats(descriptors, ports, macs, output):
+    expected = dict(zip(ports, macs))
+    records = []
+    for port, descriptor in descriptors:
+        record = {'port': port}
+        try:
+            identity = exchange(descriptor, 2, 2000000)
+            if len(identity) != 12 or identity[2:8].hex() != expected[port].replace(':', '').lower():
+                raise ValueError('Unexpected device identity during statistics capture')
+            record.update(mac=identity[2:8].hex(':'),
+                          stats=parse_radio_stats(exchange(descriptor, 2, 2000003)),
+                          host_monotonic=time.monotonic())
+        except Exception as error:
+            record['error'] = str(error)
+        records.append(record)
+    Path(output).write_text(json.dumps(records, indent=2) + '\n')

@@ -171,3 +171,57 @@ same relative YAML names and ROS domain. The ROS endpoints then differ while
 their wire hashes match. Publish tagged payloads once and count remote delivery
 over a fixed observation interval. Test ROS-only delivery isolation before
 accepting a radio result. Store exact device mappings and captures in `.runtime/`.
+
+## Watchdog coverage
+
+The Spinel profile enables a five-second Task Watchdog with panic/reset handling.
+Existing SDK configurations can retain earlier values: enable
+`CONFIG_ESP_TASK_WDT_PANIC` and `CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT`, or regenerate
+the local configuration with the Spinel defaults. The native build check rejects
+configurations that silently disable recovery.
+Register the bridge application task after platform initialization and feed it
+from its processing loop. Bound idle notification waits to one second so an
+idle radio-disabled or LED-free board remains healthy. Blocking the bridge task
+while the scheduler and idle tasks continue running must still trigger recovery.
+Do not feed its watchdog from another task or disable existing idle-task monitors.
+
+XIAO ESP32-C6 uses one FreeRTOS HP core. This application does not start the LP
+core, and the ULP coprocessor is disabled. ESP32-S3 can use two normal FreeRTOS
+cores; retain idle-task monitoring on both enabled cores. Task subscriptions
+follow tasks rather than assuming a particular core. A future LP-core program
+would need a separate liveness mechanism; the HP task watchdog does not establish
+LP application health.
+
+Build checks verify panic handling and idle-core coverage on C3, S3 and C6.
+Hardware validation must include a quiet interval longer than two watchdog
+periods and a temporary injected bridge-task stall that yields to FreeRTOS.
+Confirm a Task-WDT reset reason, then restore the ordinary application. A serial
+reconnect alone is not proof of either a watchdog reset or memory exhaustion.
+
+On 2026-12-11, XIAO C6 hardware passed a temporary ten-second yielding stall
+immediately after task registration: the five-second watchdog rebooted the board,
+and the next boot reported `ESP_RST_TASK_WDT`. With the injected stall skipped
+after that reset, uptime advanced by 12.5 seconds with both radio and LED disabled.
+The normal firmware was restored afterward. C3 and dual-core S3 coverage is
+build-checked; equivalent fault injection on those boards remains untested.
+
+### Recovery requirements
+
+Firmware must recover or restart within a defined deadline when outstanding work
+stops progressing. Track successful progress through USB output and radio
+completion; repeatedly running a loop or attempting a failed write is insufficient
+evidence of health. Keep queues, retry counts and recovery attempts bounded.
+Temporary saturation may reject work or withhold ACK, but persistent stalls,
+critical allocation failures and unrecoverable state must trigger an ESP32 restart.
+Preserve control-reply capacity and report the reset reason after reconnection.
+
+Healthy idle operation, an absent host and an unavailable peer need explicit
+non-stalled states. Retain task and active-core idle watchdog monitoring, and
+never feed a failed component's watchdog from an unrelated task. Test a blocked
+task, a live loop with stalled USB output, missing radio completion, queue
+saturation and critical allocation failure. Verify the restart reason and resumed
+operation, plus a quiet interval without spurious resets.
+
+The task watchdog and one-second missing-radio-completion restart are implemented.
+USB-output progress deadlines and critical-allocation fault injection remain
+tracked implementation work in [TODO.md](../TODO.md).

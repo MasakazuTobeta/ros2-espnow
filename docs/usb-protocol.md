@@ -8,6 +8,27 @@ Use Spinel over HDLC-Lite on the USB serial byte stream. Use the Spinel header (
 
 The host uses TIDs 1 through 15 with one outstanding request at a time. Replies echo the TID. TID 0 carries unsolicited notifications, including while a request is outstanding. Both sides serialize writes at frame boundaries. A single host reader dispatches notifications and replies.
 
+The ESP32 serial output queue is bounded to 32 frames. Reserve one slot for
+the single outstanding transaction's nonzero-TID reply, so unsolicited receive
+traffic cannot consume its storage. Finish a partially written frame, then send
+the transaction reply before queued notifications. Preserve notification FIFO
+order. Reject new unsolicited notifications when their 31 slots are occupied;
+reliable radio admission must continue withholding ACK when forwarding fails.
+Test notification saturation followed by a control reply, partial writes and
+recovery after draining. This changes queue admission only, with no wire-format
+or host timeout changes.
+UDP-NOW applies the same reservation to its 50-frame serial queue in Spinel mode.
+
+A host-requested radio send may wait in the ESP queue for at most 500 ms. If it
+has not started, remove it and its queued retries and return LAST_STATUS(BUSY).
+It must never transmit later after that rejection. This bounds queue starvation
+under ACK-priority traffic while retaining the agreed radio priority order.
+The native radio adapter separately bounds an in-flight send to one second;
+control-reply priority leaves margin within the driver's two-second USB deadline.
+The driver also rejects expired commands before their first serial byte is sent
+and immediately advances to the next queued command. An unsent, expired command
+must not occupy the active USB transaction until its timeout.
+
 ## Properties
 
 Use standard Spinel property commands and value encoding. The IDs below are provisional experimental assignments. MAC addresses occupy six bytes. STREAM preserves every byte of the embedded radio datagram, including its CRC.

@@ -1,0 +1,75 @@
+--- a/esp_now/common/network_core.hpp
++++ b/esp_now/common/network_core.hpp
+@@ -1,6 +1,10 @@
+ #pragma once
+
+ #include "spinel.hpp"
++#include "esp_system.h"
++#include "esp_heap_caps.h"
++#include "esp_timer.h"
++#include <atomic>
+ #include <algorithm>
+ #include <functional>
+ #include <map>
+@@ -12,6 +16,8 @@
+ #include <array>
+
+ namespace bridge {
++inline std::atomic<uint32_t> benchmark_alloc_failures{0};
++inline void benchmark_alloc_failed(size_t, uint32_t, const char *) { benchmark_alloc_failures.fetch_add(1, std::memory_order_relaxed); }
+ constexpr uint32_t info_property = 2000000;
+ constexpr uint32_t peers_property = 2000001;
+ constexpr uint32_t advertise_property = 2000002;
+@@ -19,7 +25,7 @@
+ constexpr uint32_t stream_property = 2000004;
+ constexpr uint32_t timeout_property = 2000005;
+ inline const Bytes broadcast(6, 255);
+-constexpr std::size_t duplicate_capacity = 128;
++constexpr std::size_t duplicate_capacity = 2048;
+
+ struct RadioFrame {
+     uint16_t scope;
+@@ -197,6 +203,12 @@
+             number(value, 0, 2);
+             for (auto count : {tx_ok_, tx_failed_, rx_count_, tx_drops_, rx_drops_})
+                 number(value, count, 4);
++            number(value, duplicate_capacity, 4);
++            number(value, duplicate_peak_, 4);
++            number(value, duplicate_limit_drops_, 4);
++            number(value, esp_get_minimum_free_heap_size(), 4);
++            number(value, benchmark_alloc_failures.load(std::memory_order_relaxed), 4);
++            number(value, uint64_t(esp_timer_get_time()/1000), 8);
+         } else { status(header, 2); return; }
+         reply(header, 6, property, value);
+     }
+@@ -387,8 +399,10 @@
+         bool response = response_code(frame.function);
+         auto key = exchange_key(source, id, response);
+         if (!duplicates_.count(key)) {
+-            if (duplicates_.size() * 5 > duplicate_capacity * 4 || !forward(source, wire, false)) return;
++            if (duplicates_.size() * 5 > duplicate_capacity * 4) { ++duplicate_limit_drops_; return; }
++            if (!forward(source, wire, false)) return;
+             duplicates_[key] = now_ + 2000;
++            duplicate_peak_ = std::max(duplicate_peak_, duplicates_.size());
+         }
+         send(source, radio_frame(scope_, response ? 0x502 : 0x501, mac_, id));
+     }
+@@ -462,6 +476,8 @@
+     std::size_t cursor_ = 0;
+     std::map<Bytes, Pending> pending_;
+     std::map<Bytes, uint64_t> duplicates_;
++    std::size_t duplicate_peak_ = 0;
++    uint32_t duplicate_limit_drops_ = 0;
+     uint32_t tx_ok_ = 0, tx_failed_ = 0, rx_count_ = 0, tx_drops_ = 0, rx_drops_ = 0;
+ };
+ }
+--- a/esp_now/main/spinel_bridge.cpp
++++ b/esp_now/main/spinel_bridge.cpp
+@@ -102,6 +102,7 @@
+ {
+     esp_log_level_set("*", ESP_LOG_NONE);
+     bridge_task = xTaskGetCurrentTaskHandle();
++    ESP_ERROR_CHECK(heap_caps_register_failed_alloc_callback(bridge::benchmark_alloc_failed));
+     status_led_init();
+     serial_init();
+ #if CONFIG_BRIDGE_ESP_NOW

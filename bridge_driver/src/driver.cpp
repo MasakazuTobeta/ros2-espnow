@@ -1,5 +1,6 @@
 #include "link.hpp"
 #include "serial_events.hpp"
+#include "service_events.hpp"
 #include "boot_tool.hpp"
 #include <std_srvs/srv/set_bool.hpp>
 #include <std_srvs/srv/trigger.hpp>
@@ -138,11 +139,35 @@ public:
         link_.blocked = [events = serial_events_](bool writing) { events->writing(writing); };
         serial_events_->watch(link_.descriptor());
         link_.command(2, bridge::info_property);
+        setup_service_events();
         setup_maintenance_timer();
     }
 private:
     using SetBootloader = std_srvs::srv::SetBool;
     using ConnectionState = std_srvs::srv::Trigger;
+    void setup_service_events()
+    {
+        service_events_ = std::make_shared<ServiceEvents>(rpcs_,
+            [this](Rpc &rpc) { service_ready(rpc); });
+        for (auto &rpc : rpcs_) {
+            if (rpc->kind != "services") continue;
+            rpc->topology_changed = [events = std::weak_ptr<ServiceEvents>(service_events_)] {
+                if (auto current = events.lock()) current->changed();
+            };
+        }
+        get_node_waitables_interface()->add_waitable(service_events_, nullptr);
+    }
+    void service_ready(Rpc &rpc)
+    {
+        try {
+            expire_pending();
+            expire(remote_calls_);
+            poll_rpc(rpc);
+        } catch (const std::exception &error) {
+            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                                 "Service readiness: %s", error.what());
+        }
+    }
     void setup_maintenance_timer()
     {
         rcl_interfaces::msg::ParameterDescriptor descriptor;
@@ -200,6 +225,7 @@ private:
         json << std::boolalpha << "{\"port\":" << json_string(link_.path())
              << ",\"port_available\":" << available
              << ",\"connected\":" << connected
+             << ",\"disconnect_count\":" << disconnect_count_
              << ",\"switching\":" << bool(mode_request_)
              << ",\"mode\":" << json_string(current_mode(available))
              << ",\"bootloader\":" << boot
@@ -948,7 +974,10 @@ private:
     void disconnect()
     {
         if (serial_events_) serial_events_->watch(-1);
-        if (!offline_) RCLCPP_ERROR(get_logger(), "Serial disconnected, pending outcomes unknown");
+        if (!offline_) {
+            ++disconnect_count_;
+            RCLCPP_ERROR(get_logger(), "Serial disconnected (%s), pending outcomes unknown", last_error_.c_str());
+        }
         offline_ = true;
         synchronized_ = false;
         peers_.clear();
@@ -1004,7 +1033,11 @@ private:
             expire(remote_calls_);
             expire_goals();
             if (online) { drain_deferred_requests(); expire_peers(); }
-            for (auto &item : rpcs_) poll_rpc(*item);
+            for (auto &item : rpcs_) {
+                if (item->kind != "services") poll_rpc(*item);
+                else if (item->remote)
+                    availability(*item, destinations(item->kind, item->name_hash, item->type_hash).size());
+            }
         } catch (const std::exception &error) {
             RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "%s", error.what());
         }
@@ -1013,6 +1046,7 @@ private:
     Link link_;
     BootTool boot_tool_;
     std::string esptool_path_, last_error_;
+    uint64_t disconnect_count_ = 0;
     Bytes last_mac_;
     uint16_t profile_version_ = 0, radio_payload_limit_ = 0, peer_limit_ = 0;
     bool paused_ = false, bootloader_ = false, synchronized_ = false;
@@ -1042,6 +1076,7 @@ private:
     std::map<std::pair<Rpc *, int64_t>, RemoteCall> remote_calls_;
     Bytes configuration_;
     std::shared_ptr<SerialEvents> serial_events_;
+    std::shared_ptr<ServiceEvents> service_events_;
     std::shared_ptr<rclcpp::ParameterEventHandler> parameter_events_;
     rclcpp::ParameterCallbackHandle::SharedPtr maintenance_parameter_;
     rclcpp::TimerBase::SharedPtr timer_;

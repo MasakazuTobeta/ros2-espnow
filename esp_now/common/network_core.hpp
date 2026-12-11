@@ -19,6 +19,7 @@ constexpr uint32_t stats_property = 2000003;
 constexpr uint32_t stream_property = 2000004;
 constexpr uint32_t timeout_property = 2000005;
 inline const Bytes broadcast(6, 255);
+constexpr std::size_t duplicate_capacity = 128;
 
 struct RadioFrame {
     uint16_t scope;
@@ -136,11 +137,14 @@ public:
         uint64_t due = enabled_ ? next_advertisement_ : UINT64_MAX;
         for (const auto &entry : pending_) due = std::min(due, entry.second.due);
         for (const auto &entry : duplicates_) due = std::min(due, entry.second);
+        for (const auto &queue : transmissions_)
+            for (const auto &entry : queue) due = std::min(due, entry.expires);
         return due;
     }
     void tick(uint64_t now)
     {
         update_time(now);
+        expire_queued();
         if (enabled_ && now >= next_advertisement_) {
             next_advertisement_ = now + 1000;
             advertise();
@@ -245,7 +249,33 @@ private:
         next_advertisement_ = now_;
         reply(header, 6, advertise_property, value);
     }
-    struct Transmission { Bytes mac, wire; uint8_t header; };
+    struct Transmission { Bytes mac, wire; uint8_t header; uint64_t expires; };
+    void cancel_retries(const Transmission &entry)
+    {
+        for (auto it = pending_.begin(); it != pending_.end();) {
+            if (it->second.mac == entry.mac && it->second.wire == entry.wire)
+                it = pending_.erase(it);
+            else ++it;
+        }
+        for (auto &queue : transmissions_)
+            queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const auto &queued) {
+                return !queued.header && queued.mac == entry.mac && queued.wire == entry.wire;
+            }), queue.end());
+    }
+    void expire_queued()
+    {
+        for (auto &queue : transmissions_) {
+            auto found = std::find_if(queue.begin(), queue.end(), [&](const auto &entry) {
+                return entry.header && entry.expires <= now_;
+            });
+            if (found == queue.end()) continue;
+            auto expired = std::move(*found);
+            queue.erase(found);
+            cancel_retries(expired);
+            ++tx_drops_;
+            status(expired.header, 12);
+        }
+    }
     std::size_t queue_size() const
     {
         std::size_t count = 0;
@@ -264,7 +294,7 @@ private:
     {
         auto group = priority(wire);
         if (queue_size() >= 50) { ++tx_drops_; return false; }
-        transmissions_[group].push_back({mac, wire, header});
+        transmissions_[group].push_back({mac, wire, header, header ? now_ + 500 : UINT64_MAX});
         return true;
     }
     void finish_radio(uint8_t header, bool success)
@@ -357,7 +387,7 @@ private:
         bool response = response_code(frame.function);
         auto key = exchange_key(source, id, response);
         if (!duplicates_.count(key)) {
-            if (duplicates_.size() > 80 || !forward(source, wire, false)) return;
+            if (duplicates_.size() * 5 > duplicate_capacity * 4 || !forward(source, wire, false)) return;
             duplicates_[key] = now_ + 2000;
         }
         send(source, radio_frame(scope_, response ? 0x502 : 0x501, mac_, id));

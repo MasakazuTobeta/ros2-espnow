@@ -113,10 +113,10 @@ private:
     bool expired() const { return waiting_ && milliseconds() > deadline_; }
     void pump_output()
     {
-        if (!waiting_ && output_.empty() && !queue_.empty()) {
-            start();
-        }
-        flush();
+        do {
+            if (!waiting_ && output_.empty() && !queue_.empty()) start();
+            flush();
+        } while (!waiting_ && output_.empty() && !queue_.empty());
     }
     void close_port()
     {
@@ -162,7 +162,13 @@ private:
     void flush()
     {
         if (output_.empty()) return;
-        if (!started_ && active_.expires && milliseconds() >= active_.expires) return;
+        if (!started_ && active_.expires && milliseconds() >= active_.expires) {
+            output_.clear();
+            if (active_.done) active_.done(12);
+            waiting_ = false;
+            if (blocked) blocked(false);
+            return;
+        }
         auto count = write(fd_, output_.data(), output_.size());
         if (count > 0) {
             started_ = true;

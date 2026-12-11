@@ -3,6 +3,7 @@
 #include <rcl/client.h>
 #include <rcl/service.h>
 #include <rcl/graph.h>
+#include <functional>
 
 namespace host {
 class Rpc {
@@ -31,16 +32,21 @@ public:
             (void)result;
         }
     }
+    std::function<void()> topology_changed;
+    rcl_client_t *client_handle() { return client_.impl ? &client_ : nullptr; }
+    rcl_service_t *server_handle() { return server_.impl ? &server_ : nullptr; }
     void expose(bool enabled)
     {
-        if (enabled && !server_.impl) {
+        if (enabled == bool(server_.impl)) return;
+        if (topology_changed) topology_changed();
+        if (enabled) {
             auto options = rcl_service_get_default_options();
             options.qos = quality_;
             check(rcl_service_init(&server_, node_, support_, name.c_str(), &options),
                   "server init");
-        }
-        if (!enabled && server_.impl)
+        } else {
             check(rcl_service_fini(&server_, node_), "server fini");
+        }
     }
     bool available()
     {

@@ -116,7 +116,16 @@ private:
             [this](const auto &destination, const auto &wire) {
                 return send_radio(destination, wire);
             },
-            [this](const auto &message) { return queue(bridge::hdlc(message)); });
+            [this](const auto &message) {
+                // Keep one slot for the host's single outstanding transaction.
+                if (message.front() & 15) {
+                    if (out_.size() >= 50) return false;
+                    out_.insert(out_.begin() + (offset_ ? 1 : 0), bridge::hdlc(message));
+                    return true;
+                }
+                if (out_.size() >= 49) return false;
+                return queue(bridge::hdlc(message));
+            });
     }
 
     void read_serial()

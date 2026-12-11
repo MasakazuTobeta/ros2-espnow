@@ -8,8 +8,50 @@ void require(bool condition)
     if (!condition) throw std::runtime_error("Link scheduling regression");
 }
 
+void expired_send_does_not_stall_following_command()
+{
+    int master, slave;
+    char path[128];
+    require(openpty(&master, &slave, path, nullptr, nullptr) == 0);
+    {
+        host::Link link(path);
+        link.command(2, bridge::info_property);
+        uint8_t bytes[128];
+        pollfd port{master, POLLIN, 0};
+        require(poll(&port, 1, 100) == 1);
+        require(read(master, bytes, sizeof(bytes)) > 0);
+        unsigned rejected = 0;
+        link.command(3, bridge::stream_property, {1}, [&](unsigned status) {
+            require(status == 12);
+            ++rejected;
+        }, bridge::Bytes(8, 1), host::milliseconds() - 1);
+        link.command(2, bridge::info_property);
+        bridge::Bytes reply{0x81};
+        bridge::packed(reply, 6);
+        bridge::packed(reply, bridge::info_property);
+        bridge::number(reply, 1, 2);
+        reply.insert(reply.end(), {2,0,0,0,0,1});
+        bridge::number(reply, 1470, 2);
+        bridge::number(reply, 19, 2);
+        auto frame = bridge::hdlc(reply);
+        require(write(master, frame.data(), frame.size()) == ssize_t(frame.size()));
+        link.tick();
+        require(rejected == 1 && link.queued_commands() == 0 && link.in_flight());
+        require(poll(&port, 1, 100) == 1);
+        auto count = read(master, bytes, sizeof(bytes));
+        bridge::HdlcDecoder decoder;
+        std::vector<bridge::Bytes> received;
+        for (ssize_t i = 0; i < count; ++i)
+            decoder.accept(bytes[i], [&](const auto &message) { received.push_back(message); });
+        require(received.size() == 1 && received.front().front() == 0x83);
+    }
+    close(slave);
+    close(master);
+}
+
 int main()
 {
+    expired_send_does_not_stall_following_command();
     int master, slave;
     char path[128];
     require(openpty(&master, &slave, path, nullptr, nullptr) == 0);
