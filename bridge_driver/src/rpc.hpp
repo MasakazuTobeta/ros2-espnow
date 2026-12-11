@@ -1,5 +1,6 @@
 #pragma once
 #include "types.hpp"
+#include "../../esp_now/common/radio.hpp"
 #include <rcl/client.h>
 #include <rcl/service.h>
 #include <rcl/graph.h>
@@ -84,9 +85,10 @@ public:
     bool remote;
     TypeLibrary library;
     Message request, response;
-    uint16_t operation = 0x301;
+    uint16_t operation = bridge::service_request;
     uint32_t name_hash = 0, type_hash = 0;
-    std::string kind = "services";
+    bool is_action() const { return operation != bridge::service_request; }
+    const char *discovery_kind() const { return is_action() ? "actions" : "services"; }
     bool conflict = false;
 private:
     rcl_node_t *node_;

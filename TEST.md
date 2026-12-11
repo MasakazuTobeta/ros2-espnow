@@ -177,11 +177,12 @@ validation covers maximum-length escaped USB frames and periodic advertising;
 UART support is compile-checked separately when Core2 hardware is unavailable.
 
 
-The [Service latency evaluation](docs/service-latency.md) covers native RCL
-request/response readiness, hidden-proxy wait-set capacity and invalidation of
-stale snapshots. Driver CTest uses the same localhost-only ROS entrypoint as the
-Python suites. Two PTY regressions set maintenance to five seconds and require
-Service data handling within 400 ms; the shared-core tests also preserve bounded
+The [Service](docs/service-latency.md) and [Action](docs/action-latency.md)
+evaluations cover native RCL readiness, hidden-proxy wait-set capacity and
+stale snapshots. PTY regressions set maintenance to five seconds and require
+Service and SendGoal data handling within 400 ms. They also check Goal ownership,
+Status ordering and suppression of repeated states. Driver CTest and pytest use
+the same localhost-only ROS entrypoint. Shared-core tests cover bounded
 reliable-ID cache admission and duplicate suppression.
 
 Service capacity tooling tests response-deadline failures, both USB queues,

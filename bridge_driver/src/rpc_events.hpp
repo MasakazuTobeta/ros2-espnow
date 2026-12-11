@@ -8,12 +8,12 @@
 #include <vector>
 
 namespace host {
-// Native RCL Service endpoints participate in the driver's single executor.
+// Native RCL Service and Action RPC endpoints participate in the driver's single executor.
 // Configured objects and roles stay fixed while the executor is attached.
-class ServiceEvents : public rclcpp::Waitable {
+class RpcEvents : public rclcpp::Waitable {
 public:
     using Endpoints = std::vector<std::unique_ptr<Rpc>>;
-    ServiceEvents(const Endpoints &endpoints, std::function<void(Rpc &)> process)
+    RpcEvents(const Endpoints &endpoints, std::function<void(Rpc &)> process)
         : endpoints_(endpoints), process_(std::move(process)) {}
     void changed()
     {
@@ -60,7 +60,7 @@ private:
         watched_.clear();
         snapshot_ = generation_;
         check(rcl_wait_set_add_guard_condition(&set, &guard_.get_rcl_guard_condition(), nullptr),
-              "Service topology guard");
+              "RPC topology guard");
         for (const auto &rpc : endpoints_)
             add_endpoint(set, *rpc);
     }

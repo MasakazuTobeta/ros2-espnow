@@ -1,26 +1,13 @@
 # Action latency
 
-Reuse the native Service wait set for SendGoal, CancelGoal and GetResult.
-Keep discovery and proxy visibility on the maintenance timer. Requests still
-check current availability on arrival, and Goal UUIDs retain their existing
-routing, ownership and result retention rules.
-
-Share serialized stream framing with Topic forwarding. Topic data uses the
-discovered subscribers, while each Feedback sample uses the peer associated
-with its Goal UUID. On transmit, deserialize the ROS callback buffer to read
-the UUID without an intermediate copy. On receive, use the same serialized
-message for validation and republishing. Both paths use the existing function
-codes, queue priority and firmware.
-
-Compare the merged and updated drivers on the same two radios using
-[the latency tool](latency-measurement.md). Compare Goal acceptance, Feedback,
-Result and Cancel timings separately. Use the direct ROS measurements to
-monitor the measurement environment and Topic and Service as controls.
+This evaluation measures executor readiness for Action RPCs and reduced
+USB queueing for Goal acceptance. See the [driver reference](driver.md#timing-and-reconnection)
+for current behavior.
 
 ## Measurement setup
 
 Use two XIAO ESP32-C6 boards at 1 Mbps with the same installed firmware for both
-driver versions. The baseline is the merge of PR #9 (`cfb735b`). Run the Jazzy
+driver versions. The first baseline is the merge of PR #9 (`cfb735b`). Run the Jazzy
 measurement container on one Linux host with `--network none` and
 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`. Follow the linked latency tool
 instructions with these additional arguments.
@@ -33,7 +20,7 @@ Run each driver three times with distinct output directories. Each version
 contributes 180 normal and 180 canceled goals per path after warming up. Pool
 the retained samples by metric and calculate the median and nearest-rank p95.
 
-## Results
+## Event-driven Action RPCs
 
 All six runs passed the direct ROS p95 quality gate. The retained workload
 reported no missing or duplicate deliveries and no failed trials.
@@ -54,7 +41,7 @@ reported no missing or duplicate deliveries and no failed trials.
 Median Goal acceptance fell by 24% for normal goals, and median Cancel response
 fell by 49%. End-to-end medians fell by 4% for normal goals and 7% for canceled
 goals. Feedback and Result medians rose slightly, while their p95 fell. The
-measurements report the combined effect under a sequential Action workload.
+measurements include shared Topic and Action stream framing.
 
 PTY regressions set the maintenance interval to five seconds and require
 Action requests and replies within 400 ms. The client-side regression also
@@ -64,18 +51,6 @@ locally under `.runtime/action-latency/`.
 
 ## Goal acceptance and Service comparison
 
-Measure driver stages on a shared host clock to localize the gap between
-SendGoal and an ordinary Service round trip. Both exchanges share native ROS
-readiness, request IDs, USB framing, ESP routing and reliable radio delivery.
-Goal ownership remains part of the Action lifecycle.
-
-ROS Action Status messages are snapshots of all retained goals. Forward
-changes to each goal's owner and skip repeated snapshots of the same state.
-Hold the latest Status for a pending goal until its acceptance response enters
-the shared send queue. Reserve the existing best-effort path for changed Status and Feedback. Measure
-the same sequential workload again and verify that the client receives valid
-transitions, Goal acceptance, cancellation and the final Result.
-
 A host-side trace of the event-driven baseline recorded 4,182 Status
 submissions across 136 Goal trials, including warm-up. The median wait from
 queuing a response to starting its USB transaction was 18 ms for SendGoal
@@ -84,13 +59,11 @@ response was below the 1 ms trace resolution for both. The USB/radio path
 from the start of either request to the receiving driver took 3 ms at the
 median. The trace was collected separately from the final comparison.
 
-For the final comparison, use `--action-interval 0.05` in addition to the
+For a paced comparison, use `--action-interval 0.05` in addition to the
 arguments above. Both Service and Action have a 50 ms idle interval outside
-the timed trials. The baseline already has event-driven RPC readiness and
-stream framing shared with Topic. The final driver shares one radio submission
-path for Service, Action and stream traffic, and one response path for all
-reliable RPCs. It suppresses repeated Status frames and queues a pending
-goal's latest Status after its acceptance response.
+the timed trials. The baseline includes event-driven Action RPCs and shared
+stream framing. The final driver shares the reliable RPC send path and
+[reduces Status traffic](discovery.md#goal-updates-and-results).
 
 Three runs per version on the same Jazzy host and XIAO ESP32-C6 pair produced
 the pooled bridge timings below. All runs met the direct ROS quality gate,

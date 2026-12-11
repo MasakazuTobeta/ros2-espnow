@@ -28,7 +28,7 @@ namespace on the local ROS graph. Radio name hashes use the YAML spelling,
 so matching relative names on separate hosts/namespaces share a wire identity.
 An absolute name and a relative name have different radio identities. Topic QoS supports depth, reliability, durability and history. Service QoS uses the same fields. Action service QoS uses `qos`, while Feedback uses `feedback_qos`.
 
-The driver derives scope and radio channel from the effective ROS domain and configures local advertisement descriptors. The ESP learns and expires wireless routes, selects destinations and manages radio peers. Linux keeps read-only observations for ROS proxy availability and exchange correlation. It exposes remote services after discovery. Calls use independent session/sequence request IDs and finite deadlines. Action goals stay associated with their original MAC. Single-goal cancellation is supported, bulk cancellation is rejected, and confirmed terminal GetResult responses are cached for a bounded period. Generic Topic subscriptions filter the driver's own publishers using publisher GIDs before forwarding.
+The driver derives scope and radio channel from the effective ROS domain and configures local advertisement descriptors. The ESP learns and expires wireless routes, selects destinations and manages radio peers. Linux keeps read-only observations for ROS proxy availability and exchange correlation. The driver exposes proxies after discovery. See the [Service lifecycle](discovery.md#service-request-lifecycle) for request IDs and deadlines and the [Action lifecycle](discovery.md#action-lifecycle) for Goal binding, cancellation and result retention. Generic Topic subscriptions filter the driver's own publishers using publisher GIDs before forwarding.
 
 ## Timing and reconnection
 
@@ -40,11 +40,16 @@ The driver derives scope and radio channel from the effective ROS domain and con
 | `goal_recovery_sec` | 10 s | Allow time for a goal's peer to return. |
 
 USB receive readiness and partial-write readiness wake the SingleThreadedExecutor
-through a Waitable. Topic callbacks attempt nonblocking writes immediately.
-The observer thread handles readiness only. The executor owns all protocol state.
+through a Waitable. A second Waitable dispatches Service and Action RPCs
+(SendGoal, CancelGoal and GetResult) when their native RCL handles are ready.
+Topic, Feedback and Status arrive through ROS subscription callbacks. The
+executor owns protocol state; the USB observer reports readiness.
 Timeout/reconnection checks use `maintenance_interval_us` (default 1000, or 1 ms).
 Set a positive integer at startup or with `ros2 param set`. Committed changes
-reset the timer. ROS graph/RPC maintenance runs at most once per 10 ms.
+reset the timer. Proxy visibility and expiry maintenance run at most once per
+10 ms. Local server availability is checked for advertisement configuration
+at most once per 250 ms. See the [Action measurements](action-latency.md) for
+Goal acceptance, cancellation and result timings.
 The 256-command send queue emits WARN at 80% occupancy, rearms at 50%,
 and drops new submissions with ERROR when full. Repeated discard, capacity,
 radio-submission and timeout errors use a five-second steady-clock throttle

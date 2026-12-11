@@ -32,11 +32,14 @@ host-scheduling change; their sustained-throughput limit is recorded separately.
 
 ## Scheduling change
 
+This section describes the Service evaluation. The later
+[Action evaluation](action-latency.md) extends executor readiness to Action RPCs.
+
 Add native Service client/server handles to the existing SingleThreadedExecutor
 through a Waitable. Reserve one wait-set slot for every configured Service role,
 including hidden proxies, because executor wait-set capacity is cached.
 Read and dispatch ready requests/responses on that executor;
-keep server visibility and graph maintenance at 10 ms and preserve Action polling.
+run server-visibility maintenance at 10 ms.
 No worker thread accesses RPC messages. Before dispatch, expire pending outcomes.
 
 Invalidate a wait-set snapshot whenever an exposed Service is withdrawn or
@@ -105,11 +108,9 @@ A shared-core test independently reproduces cache admission, duplicate ACK and
 expiry behavior. Complexity checks remain at or below ten per function.
 
 Native wire frames remain compatible with the merged baseline. The host
-scheduling improvement itself requires no firmware rebuild or flash. Existing
-Action polling and server-visibility maintenance retain their timing. Firmware
-builds were not rerun because its production sources and configuration did not
-change. The measured firmware's roughly 40 new incoming frames/s limit was recorded
-as a separate throughput task shared by Service and Action traffic.
+scheduling change was verified with the installed firmware. The measured
+firmware admitted roughly 40 new incoming frames/s across Service and Action.
+The follow-up below records the later cache size.
 
 Raw runs, rejected overload samples, diagnostic traces, image/source identities
 and the local comparison figure remain under `.runtime/service-latency/`.
