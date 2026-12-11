@@ -219,10 +219,26 @@ def test_service_spacing_is_outside_the_timed_trial(latency, monkeypatch):
     assert events == [-1, 0.05, 0, 0.05, 1, 0.05]
 
 
+@pytest.mark.parametrize('option', ['--service-interval', '--action-interval'])
 @pytest.mark.parametrize('interval', ['-1', 'nan', 'inf'])
-def test_invalid_service_interval(latency, monkeypatch, tmp_path, interval):
+def test_invalid_idle_interval(latency, monkeypatch, tmp_path, option, interval):
     import sys
-    monkeypatch.setattr(sys, 'argv', ['measure', '--direct-only', '--service-interval',
+    monkeypatch.setattr(sys, 'argv', ['measure', '--direct-only', option,
                                     interval, '--output', str(tmp_path)])
     with pytest.raises(SystemExit):
         latency.arguments()
+
+
+def test_action_spacing_is_outside_the_timed_trial(latency, monkeypatch):
+    from types import SimpleNamespace
+    client = SimpleNamespace(server_is_ready=lambda: True, destroy=lambda: None)
+    measurements = latency.Measurements(None, SimpleNamespace(
+        warmup=1, action_samples=1, action_interval=0.05))
+    events = []
+    monkeypatch.setattr(latency, 'ActionClient', lambda *args: client)
+    monkeypatch.setattr(latency, 'wait_ready', lambda predicate: None)
+    monkeypatch.setattr(measurements, 'trial', lambda fn, route, index, value, cancel:
+                        events.append((index, cancel)))
+    monkeypatch.setattr(latency.time, 'sleep', events.append)
+    measurements.actions('bridge', '/test')
+    assert events == [(-1, False), 0.05, (0, False), 0.05, (-1, True), 0.05, (0, True), 0.05]

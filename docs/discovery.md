@@ -283,7 +283,7 @@ Support single-goal cancellation by nonzero UUID with a zero timestamp. Forward 
 
 #### Goal updates and results
 
-Forward Feedback and Status as asynchronous updates correlated with their goals. For Status, the server-side driver looks up each Goal UUID and unicasts that goal's update only to the MAC that submitted it. Skip goals without a bridge binding. Status uses best-effort radio delivery. The client-side driver publishes the latest known status of its tracked goals on the local ROS Action status topic. A missing update leaves the last known state in place. GetResult supplies the final outcome.
+Forward Feedback and Status as asynchronous updates correlated with their goals. For Status, the server-side driver looks up each Goal UUID and unicasts that goal's update only to the MAC that submitted it. Skip goals without a bridge binding and consecutive snapshots that repeat the last submitted state. While waiting for the local SendGoal response, keep the latest Status for that goal. Queue it after the acceptance response. Status uses best-effort radio delivery. The client-side driver publishes the latest known status of its tracked goals on the local ROS Action status topic. A missing update leaves the last known state in place. GetResult supplies the final outcome.
 
 Test with two client hosts submitting distinct goals to the same server and a third goal submitted locally on the server host. Each radio destination must receive only its own goal's status. Drop the final status update and verify that GetResult still returns the confirmed outcome.
 

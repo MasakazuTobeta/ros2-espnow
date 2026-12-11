@@ -56,6 +56,8 @@ def arguments():
     parser.add_argument('--service-interval', type=float, default=0.05,
                         help='Idle seconds after each Service trial, outside measured RTT')
     parser.add_argument('--action-samples', type=int, default=30)
+    parser.add_argument('--action-interval', type=float, default=0.0,
+                        help='Idle seconds after each Action trial, outside measured latency')
     parser.add_argument('--topic-interval', type=float, default=0.1)
     parser.add_argument('--topic-bytes', type=int, default=64, help='String UTF-8 bytes, minimum 32')
     parser.add_argument('--timeout', type=float, default=5)
@@ -75,7 +77,8 @@ def validate_arguments(parser, args):
         parser.error('Sample counts, timeout and interval must be positive')
     if args.topic_bytes < 32 or args.topic_bytes > 1000 or args.warmup < 0:
         parser.error('Use 32..1000 Topic bytes and nonnegative warmup')
-    validate_service_interval(parser, args.service_interval)
+    validate_idle_interval(parser, 'Service', args.service_interval)
+    validate_idle_interval(parser, 'Action', args.action_interval)
     if min(args.action_result_retention, args.max_direct_p95_ms) <= 0:
         parser.error('Action retention and direct baseline limit must be positive')
     if args.ports and os.path.realpath(args.ports[0]) == os.path.realpath(args.ports[1]):
@@ -84,9 +87,9 @@ def validate_arguments(parser, args):
         validate_macs(parser, args.macs)
 
 
-def validate_service_interval(parser, interval):
+def validate_idle_interval(parser, name, interval):
     if not math.isfinite(interval) or interval < 0:
-        parser.error('Service interval must be finite and nonnegative')
+        parser.error(f'{name} interval must be finite and nonnegative')
 
 
 def validate_macs(parser, macs):
@@ -325,6 +328,8 @@ class Measurements:
         for cancel in (False, True):
             for index in range(-self.args.warmup, self.args.action_samples):
                 self.trial(self.action_trial, route, index, client, cancel)
+                if self.args.action_interval:
+                    time.sleep(self.args.action_interval)
         client.destroy()
 
 

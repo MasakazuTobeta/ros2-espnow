@@ -17,6 +17,7 @@
 #include <rclcpp/version.h>
 #include <rclcpp/parameter_event_handler.hpp>
 #include <limits>
+#include <optional>
 
 namespace host {
 uint32_t hash(const std::string &text)
@@ -67,6 +68,9 @@ struct Goal {
     bool remote;
     uint64_t expires = 0;
     Bytes result;
+    std::optional<int8_t> sent_status{};
+    std::optional<action_msgs::msg::GoalStatus> pending_status{};
+    bool accepted = false;
 };
 struct Action {
     std::string name, type;
@@ -238,7 +242,6 @@ private:
         service_events_ = std::make_shared<ServiceEvents>(rpcs_,
             [this](Rpc &rpc) { service_ready(rpc); });
         for (auto &rpc : rpcs_) {
-            if (rpc->kind != "services") continue;
             rpc->topology_changed = [events = std::weak_ptr<ServiceEvents>(service_events_)] {
                 if (auto current = events.lock()) current->changed();
             };
@@ -250,10 +253,12 @@ private:
         try {
             expire_pending();
             expire(remote_calls_);
-            poll_rpc(rpc);
+            if (rpc.kind == "actions") expire_goals();
+            if (rpc.remote) poll_local_request(rpc);
+            else poll_local_response(rpc);
         } catch (const std::exception &error) {
             RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
-                                 "Service readiness: %s", error.what());
+                                 "RPC readiness: %s", error.what());
         }
     }
     void setup_maintenance_timer()
@@ -475,12 +480,7 @@ private:
                     auto item = weak.lock();
                     if (!item) return;
                     ++tx_topic_messages_;
-                    const auto &raw = message->get_rcl_serialized_message();
-                    Bytes body;
-                    bridge::number(body, item->name_hash, 4, true);
-                    bridge::number(body, item->type_hash, 4, true);
-                    body.insert(body.end(), raw.buffer, raw.buffer + raw.buffer_length);
-                    send_topic(body);
+                    send_stream(0x201, item->name_hash, item->type_hash, *message);
                 });
         }
         topics_.push_back(item);
@@ -542,25 +542,15 @@ private:
                 [this, weak = std::weak_ptr<Action>(action)](std::shared_ptr<rclcpp::SerializedMessage> message) {
                     auto action = weak.lock();
                     if (!action) return;
-                    const auto &raw = message->get_rcl_serialized_message();
-                    Bytes data(raw.buffer, raw.buffer + raw.buffer_length);
-                    action->feedback->deserialize(data);
-                    update_send(*action, action->feedback->uuid(), 0x410, data);
+                    action->feedback->deserialize(*message);
+                    send_feedback(*action, *message);
                 });
             action->status_subscription = create_subscription<action_msgs::msg::GoalStatusArray>(
                 status_name, rclcpp::QoS(1).transient_local(),
                 [this, weak = std::weak_ptr<Action>(action)](action_msgs::msg::GoalStatusArray::SharedPtr status) {
                     auto action = weak.lock();
                     if (!action) return;
-                    for (const auto &goal : status->status_list) {
-                        rclcpp::SerializedMessage serialized;
-                        rclcpp::Serialization<action_msgs::msg::GoalStatus> codec;
-                        codec.serialize_message(&goal, &serialized);
-                        const auto &raw = serialized.get_rcl_serialized_message();
-                        const auto &uuid = goal.goal_info.goal_id.uuid;
-                        update_send(*action, Bytes(uuid.begin(), uuid.end()), 0x411,
-                                    Bytes(raw.buffer, raw.buffer + raw.buffer_length));
-                    }
+                    for (const auto &goal : status->status_list) send_status(*action, goal);
                 });
         }
     }
@@ -568,26 +558,43 @@ private:
     {
         return route_key("actions", name, type) + "/" + std::string(uuid.begin(), uuid.end());
     }
-    void update_send(Action &action, const Bytes &uuid, uint16_t operation, const Bytes &data)
+    Goal *server_goal(const Action &action, const Bytes &uuid)
     {
         auto found = goals_.find(goal_key(action.name_hash, action.type_hash, uuid));
-        if (found == goals_.end() || found->second.remote) return;
-        Bytes payload;
-        bridge::number(payload, action.name_hash, 4, true);
-        bridge::number(payload, action.type_hash, 4, true);
-        payload.insert(payload.end(), data.begin(), data.end());
-        send(found->second.mac, operation, payload);
+        return found != goals_.end() && !found->second.remote ? &found->second : nullptr;
+    }
+    void send_status(Action &action, const action_msgs::msg::GoalStatus &status)
+    {
+        const auto &id = status.goal_info.goal_id.uuid;
+        auto goal = server_goal(action, Bytes(id.begin(), id.end()));
+        if (!goal) return;
+        if (!goal->accepted) goal->pending_status = status;
+        else forward_status(*goal, status);
+    }
+    void forward_status(Goal &goal, const action_msgs::msg::GoalStatus &status)
+    {
+        if (goal.sent_status == status.status) return;
+        rclcpp::SerializedMessage serialized;
+        rclcpp::Serialization<action_msgs::msg::GoalStatus> codec;
+        codec.serialize_message(&status, &serialized);
+        if (send_stream(0x411, goal.name_hash, goal.type_hash, serialized, goal.mac))
+            goal.sent_status = status.status;
+    }
+    void send_feedback(Action &action, const rclcpp::SerializedMessage &message)
+    {
+        if (auto goal = server_goal(action, action.feedback->uuid()))
+            send_stream(0x410, action.name_hash, action.type_hash, message, goal->mac);
     }
     void update_received(const bridge::RadioFrame &frame)
     {
         bridge::Reader reader(frame.payload);
         auto name = reader.number(4, true);
         auto type = reader.number(4, true);
-        auto data = reader.take(reader.remaining());
+        auto message = stream_message(reader.take(reader.remaining()));
         for (auto &action : actions_) {
             if (!action->remote || action->name_hash != name || action->type_hash != type) continue;
-            if (frame.function == 0x410) feedback_received(*action, frame.source, data);
-            else status_received(*action, frame.source, data);
+            if (frame.function == 0x410) feedback_received(*action, frame.source, message);
+            else status_received(*action, frame.source, message);
         }
     }
     bool owns_goal(Action &action, const Bytes &mac, const Bytes &uuid)
@@ -595,22 +602,14 @@ private:
         auto goal = goals_.find(goal_key(action.name_hash, action.type_hash, uuid));
         return goal != goals_.end() && goal->second.mac == mac;
     }
-    void feedback_received(Action &action, const Bytes &mac, const Bytes &data)
+    void feedback_received(Action &action, const Bytes &mac, const rclcpp::SerializedMessage &message)
     {
-        action.feedback->deserialize(data);
+        action.feedback->deserialize(message);
         if (!owns_goal(action, mac, action.feedback->uuid())) return;
-        rclcpp::SerializedMessage message(data.size());
-        auto &raw = message.get_rcl_serialized_message();
-        std::copy(data.begin(), data.end(), raw.buffer);
-        raw.buffer_length = data.size();
         action.publisher->publish(message);
     }
-    void status_received(Action &action, const Bytes &mac, const Bytes &data)
+    void status_received(Action &action, const Bytes &mac, const rclcpp::SerializedMessage &message)
     {
-        rclcpp::SerializedMessage message(data.size());
-        auto &raw = message.get_rcl_serialized_message();
-        std::copy(data.begin(), data.end(), raw.buffer);
-        raw.buffer_length = data.size();
         action_msgs::msg::GoalStatus status;
         rclcpp::Serialization<action_msgs::msg::GoalStatus> codec;
         codec.deserialize_message(&message, &status);
@@ -680,7 +679,12 @@ private:
               const Bytes &request_id = {}, uint64_t deadline = 0)
     {
         auto frame = radio_bytes(operation, body);
-        return !frame.empty() && send_wire(mac, frame, request_id, deadline);
+        if (frame.empty()) return false;
+        if (operation == 0x201 || (mac.empty() && (operation == 0x301 || operation == 0x401)))
+            return enqueue_routed(0, frame, request_id, deadline);
+        auto view = views_.find(mac);
+        return view != views_.end() && view->second.handle &&
+               enqueue_routed(view->second.handle, frame, request_id, deadline);
     }
     Bytes radio_bytes(uint16_t operation, const Bytes &body)
     {
@@ -693,16 +697,16 @@ private:
         }
         return frame;
     }
-    void send_topic(const Bytes &body)
+    bool send_stream(uint16_t operation, uint32_t name, uint32_t type,
+                     const rclcpp::SerializedMessage &message, const Bytes &peer = {})
     {
-        auto frame = radio_bytes(0x201, body);
-        if (!frame.empty()) enqueue_routed(0, frame);
-    }
-    bool send_wire(const Bytes &mac, const Bytes &frame, const Bytes &request_id = {}, uint64_t deadline = 0)
-    {
-        auto view = views_.find(mac);
-        if (view == views_.end() || !view->second.handle) return false;
-        return enqueue_routed(view->second.handle, frame, request_id, deadline);
+        const auto &raw = message.get_rcl_serialized_message();
+        Bytes body;
+        body.reserve(8 + raw.buffer_length);
+        bridge::number(body, name, 4, true);
+        bridge::number(body, type, 4, true);
+        body.insert(body.end(), raw.buffer, raw.buffer + raw.buffer_length);
+        return send(peer, operation, body);
     }
     bool enqueue_routed(uint32_t handle, const Bytes &frame, const Bytes &request_id = {}, uint64_t deadline = 0)
     {
@@ -846,14 +850,18 @@ private:
         bridge::Reader reader(frame.payload);
         auto name = reader.number(4, true);
         auto type = reader.number(4, true);
-        auto body = reader.take(reader.remaining());
+        auto message = stream_message(reader.take(reader.remaining()));
+        for (auto &topic : topics_)
+            if (topic->rx && topic->name_hash == name && topic->type_hash == type)
+                topic->publisher->publish(message);
+    }
+    rclcpp::SerializedMessage stream_message(const Bytes &body)
+    {
         rclcpp::SerializedMessage message(body.size());
         auto &raw = message.get_rcl_serialized_message();
         std::copy(body.begin(), body.end(), raw.buffer);
         raw.buffer_length = body.size();
-        for (auto &topic : topics_)
-            if (topic->rx && topic->name_hash == name && topic->type_hash == type)
-                topic->publisher->publish(message);
+        return message;
     }
     void request_received(const bridge::RadioFrame &frame)
     {
@@ -879,10 +887,7 @@ private:
         auto key = goal_key(item.name_hash, item.type_hash, uuid);
         if (item.operation == 0x401 && goals_.count(key)) {
             item.response.reset();
-            Bytes payload = id;
-            auto rejected = item.response.serialize();
-            payload.insert(payload.end(), rejected.begin(), rejected.end());
-            send(mac, 0x402, payload);
+            send_response(mac, item, id, item.response.serialize());
             return;
         }
         auto sequence = item.call();
@@ -925,10 +930,6 @@ private:
         if (!sequence_) session_ = std::random_device{}();
         return id;
     }
-    void poll_rpc(Rpc &item)
-    {
-        if (item.remote) poll_local_request(item); else poll_local_response(item);
-    }
     void poll_local_request(Rpc &item)
     {
         auto targets = observed_servers(item.kind, item.name_hash, item.type_hash);
@@ -964,10 +965,7 @@ private:
         auto body = item.request.serialize();
         payload.insert(payload.end(), body.begin(), body.end());
         auto deadline = milliseconds() + uint64_t(timeout_);
-        auto frame = radio_bytes(item.operation, payload);
-        bool sent = !frame.empty() && (mac.empty() ? enqueue_routed(0, frame, id, deadline) :
-                                      send_wire(mac, frame, id, deadline));
-        if (sent) {
+        if (send(mac, item.operation, payload, id, deadline)) {
             pending_[id] = {&item, header, mac, deadline, uuid};
             if (item.operation == 0x401)
                 goals_[goal_key(item.name_hash, item.type_hash, uuid)] =
@@ -1044,15 +1042,32 @@ private:
         if (!item.take_response(header)) return;
         auto found = remote_calls_.find({&item, header.sequence_number});
         if (found == remote_calls_.end()) return;
-        Bytes payload = found->second.id;
         auto body = item.response.serialize();
         if (item.operation == 0x405)
             cache_result(item, found->second.goal, body);
-        if (item.operation == 0x401 && !*static_cast<bool *>(item.response.data))
-            remove_goal(item, found->second.goal);
-        payload.insert(payload.end(), body.begin(), body.end());
-        send(found->second.mac, item.operation + 1, payload);
+        auto sent = send_response(found->second.mac, item, found->second.id, body);
+        if (item.operation == 0x401)
+            complete_server_goal(item, found->second.goal, sent);
         remote_calls_.erase(found);
+    }
+    void complete_server_goal(Rpc &item, const Bytes &uuid, bool sent)
+    {
+        if (!*static_cast<bool *>(item.response.data)) {
+            remove_goal(item, uuid);
+            return;
+        }
+        auto found = goals_.find(goal_key(item.name_hash, item.type_hash, uuid));
+        if (found == goals_.end()) return;
+        auto &goal = found->second;
+        goal.accepted = true;
+        if (sent && goal.pending_status) forward_status(goal, *goal.pending_status);
+        goal.pending_status.reset();
+    }
+    bool send_response(const Bytes &mac, const Rpc &item, const Bytes &id, const Bytes &body)
+    {
+        Bytes payload = id;
+        payload.insert(payload.end(), body.begin(), body.end());
+        return send(mac, item.operation + 1, payload);
     }
     template<class Map>
     void expire(Map &calls)
@@ -1176,11 +1191,9 @@ private:
             expire(remote_calls_);
             expire_goals();
             if (online) { expire_views(); }
-            for (auto &item : rpcs_) {
-                if (item->kind != "services") poll_rpc(*item);
-                else if (item->remote)
+            for (auto &item : rpcs_)
+                if (item->remote)
                     availability(*item, observed_servers(item->kind, item->name_hash, item->type_hash).size());
-            }
         } catch (const std::exception &error) {
             RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000, "%s", error.what());
         }
