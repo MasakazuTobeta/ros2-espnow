@@ -103,9 +103,9 @@ public:
 private:
     void dispatch_radio(const Bytes &source, const Bytes &wire, const RadioFrame &frame)
     {
-        if (frame.function == 0x101) {
+        if (frame.function == advertisement_code) {
             if (learn_advertisement(source, frame.payload)) forward(source, wire, true);
-        } else if (frame.function == 0x501 || frame.function == 0x502) {
+        } else if (ack_code(frame.function)) {
             acknowledge(source, frame);
         } else if (request_code(frame.function) || response_code(frame.function)) {
             if (!learn_peer(source)) { ++rx_drops_; return; }
@@ -416,8 +416,8 @@ private:
     unsigned priority(const Bytes &wire)
     {
         auto code = uint16_t(wire.at(2)) << 8 | wire.at(3);
-        if (code == 0x101) return 0;
-        if (code == 0x501 || code == 0x502) return 1;
+        if (code == advertisement_code) return 0;
+        if (ack_code(code)) return 1;
         if (request_code(code) || response_code(code)) return 2;
         return 3;
     }
@@ -456,18 +456,18 @@ private:
     {
         Reader reader(frame.payload);
         uint8_t kind = 0;
-        if (frame.function != 0x201) {
-            if (frame.function != 0x301 && frame.function != 0x401)
+        if (frame.function != topic_code) {
+            if (!initial_request(frame.function))
                 throw std::out_of_range("Unbound radio operation");
             reader.take(8);
-            kind = frame.function == 0x301 ? 1 : 2;
+            kind = frame.function == service_request ? 1 : 2;
         }
         return {kind, uint32_t(reader.number(4, true)), uint32_t(reader.number(4, true))};
     }
     std::set<Bytes> routed_destinations(uint32_t handle, const RadioFrame &frame)
     {
         if (!handle) return discovery_.destinations(routed_endpoint(frame), now_);
-        if (frame.function == 0x201 || frame.function == 0x301 || frame.function == 0x401)
+        if (frame.function == topic_code || initial_request(frame.function))
             throw std::out_of_range("A new exchange must use discovery");
         for (const auto &[mac, peer] : learned_)
             if (peer.handle == handle) return {mac};
@@ -484,7 +484,7 @@ private:
             status(header, 3); return;
         }
         auto destinations = routed_destinations(handle, frame);
-        if (frame.function != 0x201) { routed_exchange(header, handle, destinations, wire, frame); return; }
+        if (frame.function != topic_code) { routed_exchange(header, handle, destinations, wire, frame); return; }
         if (destinations.empty()) { status(header, 0); return; }
         if (fanout_ || queue_size() + destinations.size() > 50) {
             tx_drops_ += destinations.size();
@@ -587,7 +587,7 @@ private:
     void acknowledge(const Bytes &source, const RadioFrame &frame)
     {
         if (frame.payload.size() != 8) return;
-        pending_.erase(exchange_key(source, frame.payload, frame.function == 0x502));
+        pending_.erase(exchange_key(source, frame.payload, frame.function == response_ack));
     }
     void reliable_receive(const Bytes &source, const Bytes &wire, const RadioFrame &frame)
     {
@@ -599,7 +599,7 @@ private:
             if (duplicates_.size() * 5 > duplicate_capacity * 4 || !forward(source, wire, false)) return;
             duplicates_[key] = now_ + 2000;
         }
-        send(source, radio_frame(scope_, response ? 0x502 : 0x501, mac_, id));
+        send(source, radio_frame(scope_, response ? response_ack : request_ack, mac_, id));
     }
     void expire_duplicates()
     {
@@ -650,7 +650,7 @@ private:
         }
         std::string json = "{\"topics\":[" + groups[0] + "],\"services\":[" +
                            groups[1] + "],\"actions\":[" + groups[2] + "]}";
-        send(broadcast, radio_frame(scope_, 0x101, mac_, Bytes(json.begin(), json.end())));
+        send(broadcast, radio_frame(scope_, advertisement_code, mac_, Bytes(json.begin(), json.end())));
     }
 
     std::array<std::deque<Transmission>, 4> transmissions_;

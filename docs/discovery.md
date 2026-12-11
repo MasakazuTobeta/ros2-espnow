@@ -91,7 +91,10 @@ A topic may have both `tx` and `rx` entries. Before forwarding a sample, the `tx
 
 ## Scope and expiration
 
-Proposed ROS parameters are `protocol_namespace` (string, default `ros2-espnow`) and `discovery_timeout_sec` (positive float, provisional default 5.0 seconds). Resolve the local ROS domain using ROS 2's effective domain setting. Build the scope string as `protocol_namespace + "-" + decimal(ROS_DOMAIN_ID)` with no leading zeros or whitespace. A scope parameter change clears discovery state before advertising the new scope.
+At startup, the driver combines `protocol_namespace` (default `ros2-espnow`)
+with the effective ROS domain as `protocol_namespace + "-" + decimal(ROS_DOMAIN_ID)`.
+Use a driver restart to apply a new scope. The `discovery_timeout_sec`
+parameter configures the lease duration (default 5 seconds).
 
 Derive the ESP32 radio channel from the same effective domain ID using `channel = (ROS_DOMAIN_ID % 11) + 1`. Domains 0, 10 and 11 select channels 1, 11 and 1 respectively. Domains sharing a channel still use the full domain ID when computing their scope tags. Test the wrap at domain 11 and verify that peers on the same channel discard frames with a different scope tag.
 
@@ -182,7 +185,11 @@ A single topic needs 74 bytes and an empty advertisement needs 27 bytes. Each fo
 
 ## Application data frame limit
 
-In the first release, each topic sample, service request or response, and action protocol message must fit in one ESP-NOW datagram. Before submitting it over USB, the Linux driver compares the serialized size, including the radio header and CRC, with the maximum datagram size reported by `ESPNOW_INFO`. If the size exceeds the limit, the driver logs an `RCLCPP_ERROR` with the interface name, actual byte count and limit, drops the entire message and continues processing subsequent messages.
+Each Topic sample, Service request or response and Action protocol message
+must fit in one ESP-NOW datagram. Before USB submission, the driver checks the
+frame size, including the radio header and CRC, against the native 1,470-byte
+limit. It drops oversized frames and logs the byte count and limit with a
+throttled `RCLCPP_ERROR`. The device also reports the limit in `ESPNOW_INFO`.
 
 ### Topic data
 
@@ -239,15 +246,15 @@ Test with a local client and simulated advertisements. Check availability after 
 
 ### Service request lifecycle
 
-The lifecycle rules below are agreed. Timing and implementation details remain open.
-
 Before USB submission, the originating Linux driver assigns a distinct bridge request ID to each ROS call, including calls with identical payloads. The response echoes that ID. The driver submits each request once. Dispatch distinct requests asynchronously to the ROS server and let its executor, callback group and QoS govern concurrency and queuing.
 
 Encode the request ID as a 32-bit session ID followed by a 32-bit sequence number, both unsigned and big-endian (8 bytes total). The driver generates a fresh random session ID at startup and increments a single sequence counter across Service and Action calls. Before the counter would wrap, start a new random session for subsequent calls. Pending exchanges retain their original IDs. Retries, ACKs and responses carry the full ID unchanged. Topic samples and Action Feedback omit it. The ESP32 compares all 8 bytes and can retain its duplicate records across a driver restart without persisting counters or purging peers.
 
 To verify restart handling, retain the peer's duplicate records and reuse a sequence number under a new session ID. The peer must accept the new call exactly once. Inject a delayed ACK and response for the old ID and verify that the new call still waits for its own ACK and response. Exercise the same case at sequence rollover with an earlier call still pending.
 
-Each transmitting ESP32 retries a request or response with the original ID until it receives a matching radio ACK from the destination or reaches its retry limit. After validating the frame, the receiving ESP32 checks for a live duplicate record keyed by source MAC, request ID and request/response kind. On a match, repeat the ACK without queuing another copy, even under load.
+Each transmitting ESP32 retries a request or response with the original ID
+every 100 ms, for up to four attempts including the initial send. A matching
+radio ACK stops retries. After validating the frame, the receiving ESP32 checks for a live duplicate record keyed by source MAC, request ID and request/response kind. On a match, repeat the ACK without queuing another copy, even under load.
 
 For a new ID, check current duplicate-table occupancy before insertion, counting only unexpired records. If more than 80% of slots are occupied or the queue to Linux is full, discard the frame without recording it or sending an ACK. Otherwise, reserve a record and enqueue the frame together, then send the ACK. Keep accepted records through the sender's retry window plus a delay margin. A queue ACK ends radio retries for that frame. The originating driver still waits for the ROS response.
 
@@ -261,11 +268,13 @@ limit, not an up-front allocation of all entries.
 
 Test with ten slots and room in the Linux queue. At eight live records, accept a ninth. At nine, re-ACK a duplicate without redelivery and leave a new ID unacknowledged. After one record expires, verify that retrying the new ID enqueues it exactly once.
 
-On retry exhaustion the transmitting ESP32 reports the missing radio ACK to its driver. Log a diagnostic and leave any pending ROS exchange on its original deadline. Never reissue the call under a new ID or infer goal rejection from this event. Test by dropping all request ACKs while allowing the server response through before expiry. The caller must receive that response once.
+On retry exhaustion the ESP32 emits a timeout notification over USB. The
+driver diagnostic for that notification remains pending. The ROS exchange
+follows its regular completion and expiry rules. Test by dropping all request ACKs while allowing the server response through before expiry. The caller must receive that response once.
 
 Pin each pending call to its selected server. Release bridge state on response, expiry of that server's specific Service advertisement, or a finite per-call deadline, whichever occurs first. Autonomous advertisements can continue while the remote Linux server is frozen. Use monotonic timers and bounded pending tables on both sides. Expire pending ROS client records and ignore late responses. A timeout leaves the remote execution outcome unknown. Emit a diagnostic and omit the ROS response on timeout. The originating application's own timeout governs its wait.
 
-Test two distinct calls with identical payloads, duplicate radio delivery, a lost response, expiry while waiting, and a frozen server whose ESP32 keeps advertising. Verify unrelated USB and ROS traffic continues. Simulate a full receive queue and then a lost ACK. Verify that the retry is acknowledged after space becomes available and that a repeated frame reaches Linux only once. Retry intervals, retry limits and the deferred ROS response implementation remain open.
+Test two distinct calls with identical payloads, duplicate radio delivery, a lost response, expiry while waiting, and a frozen server whose ESP32 keeps advertising. Verify unrelated USB and ROS traffic continues. Simulate a full receive queue and then a lost ACK. Verify that the retry is acknowledged after space becomes available and that a repeated frame reaches Linux only once.
 
 ### Local Action proxy availability
 
@@ -283,7 +292,12 @@ Support single-goal cancellation by nonzero UUID with a zero timestamp. Forward 
 
 #### Goal updates and results
 
-Forward Feedback and Status as asynchronous updates correlated with their goals. For Status, the server-side driver looks up each Goal UUID and unicasts that goal's update only to the MAC that submitted it. Skip goals without a bridge binding and consecutive snapshots that repeat the last submitted state. While waiting for the local SendGoal response, keep the latest Status for that goal. Queue it after the acceptance response. Status uses best-effort radio delivery. The client-side driver publishes the latest known status of its tracked goals on the local ROS Action status topic. A missing update leaves the last known state in place. GetResult supplies the final outcome.
+Forward Feedback and Status as best-effort updates to the peer associated
+with the Goal UUID. For Status, skip goals without a bridge binding and
+snapshots that repeat the last submitted state. While waiting for the local
+SendGoal response, keep the latest Status and queue it after the acceptance
+response. The client-side driver publishes the latest known status of tracked
+goals on the local Action Status topic. GetResult supplies the final outcome.
 
 Test with two client hosts submitting distinct goals to the same server and a third goal submitted locally on the server host. Each radio destination must receive only its own goal's status. Drop the final status update and verify that GetResult still returns the confirmed outcome.
 

@@ -39,6 +39,21 @@ bool change_phy_rate(const std::set<Bytes> &peers, uint32_t previous, uint32_t n
 }
 constexpr std::size_t duplicate_capacity = 128;
 
+constexpr uint16_t advertisement_code = 0x101;
+constexpr uint16_t topic_code = 0x201;
+constexpr uint16_t service_request = 0x301;
+constexpr uint16_t service_response = 0x302;
+constexpr uint16_t send_goal_request = 0x401;
+constexpr uint16_t send_goal_response = 0x402;
+constexpr uint16_t cancel_goal_request = 0x403;
+constexpr uint16_t cancel_goal_response = 0x404;
+constexpr uint16_t get_result_request = 0x405;
+constexpr uint16_t get_result_response = 0x406;
+constexpr uint16_t feedback_code = 0x410;
+constexpr uint16_t status_code = 0x411;
+constexpr uint16_t request_ack = 0x501;
+constexpr uint16_t response_ack = 0x502;
+
 struct RadioFrame {
     uint16_t scope;
     uint16_t function;
@@ -72,13 +87,21 @@ inline RadioFrame parse_radio(const Bytes &wire)
     return frame;
 }
 
+inline bool initial_request(uint16_t code)
+{
+    return code == service_request || code == send_goal_request;
+}
 inline bool request_code(uint16_t code)
 {
-    return code == 0x301 || code == 0x401 || code == 0x403 || code == 0x405;
+    return initial_request(code) || code == cancel_goal_request || code == get_result_request;
 }
 inline bool response_code(uint16_t code)
 {
-    return code == 0x302 || code == 0x402 || code == 0x404 || code == 0x406;
+    return code == service_response || code == send_goal_response || code == cancel_goal_response || code == get_result_response;
+}
+inline bool ack_code(uint16_t code)
+{
+    return code == request_ack || code == response_ack;
 }
 inline Bytes exchange_key(const Bytes &mac, const Bytes &id, bool response)
 {

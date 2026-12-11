@@ -1,4 +1,4 @@
-#include "../src/service_events.hpp"
+#include "../src/rpc_events.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <chrono>
 #include <functional>
@@ -34,7 +34,7 @@ public:
         auto result = rcl_wait_set_fini(&set_);
         (void)result;
     }
-    std::shared_ptr<void> wait(host::ServiceEvents &events)
+    std::shared_ptr<void> wait(host::RpcEvents &events)
     {
         host::check(rcl_wait_set_clear(&set_), "test wait set clear");
 #if RCLCPP_VERSION_MAJOR >= 28
@@ -58,11 +58,11 @@ private:
 void native_requests_and_responses(rclcpp::Node &node)
 {
     auto handle = node.get_node_base_interface()->get_rcl_node_handle();
-    host::ServiceEvents::Endpoints endpoints;
+    host::RpcEvents::Endpoints endpoints;
     endpoints.push_back(std::make_unique<host::Rpc>(handle, "/ready_proxy", "std_srvs/srv/Trigger", true));
     endpoints.push_back(std::make_unique<host::Rpc>(handle, "/ready_backend", "std_srvs/srv/Trigger", false));
     unsigned requests = 0, responses = 0;
-    host::ServiceEvents events(endpoints, [&](host::Rpc &rpc) {
+    host::RpcEvents events(endpoints, [&](host::Rpc &rpc) {
         rmw_request_id_t header;
         if (rpc.remote) {
             require(rpc.take_request(header));

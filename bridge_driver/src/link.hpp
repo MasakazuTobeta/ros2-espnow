@@ -19,7 +19,6 @@ inline uint64_t milliseconds()
 }
 class Link {
 public:
-    std::function<void(const Bytes &)> incoming;
     std::function<void(uint32_t, const Bytes &)> property_received;
     std::function<void(int)> watch;
     std::function<void(bool)> blocked;
@@ -233,7 +232,6 @@ private:
                 peer_limit = info.number(2);
                 if (ready) ready();
             }
-            if (property == bridge::stream_property && incoming) incoming(value);
     }
     std::string path_;
     int fd_ = -1;
