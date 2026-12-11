@@ -187,11 +187,15 @@ def test_duplicate_goal_keeps_original_owner(setup):
     device.register(B, {})
     payload = hashes('/fib', ACTION) + serialize_message(SEND.Request(goal_id=goal_id(1)))
     device.inject(A, 0x401, bytes([1]) * 8 + payload)
+    # Leave the server callback pending while the driver receives a Status snapshot.
+    time.sleep(0.05)
+    status = GoalStatusArray(status_list=[status_for(1)])
+    publisher.publish(status)
+    with pytest.raises(TimeoutError):
+        device.receive(time.monotonic() + 0.1)
     until(lambda: len(calls) == 1, node)
     _, dest, response = device.outgoing(0x402)
     assert dest == A and deserialize_message(response[8:], SEND.Response).accepted
-    status = GoalStatusArray(status_list=[status_for(1)])
-    publisher.publish(status)
     assert device.outgoing(0x411)[1] == A
     device.inject(B, 0x401, bytes([2]) * 8 + payload)
     # Keep the rejection in flight while publishing another update for A.
@@ -199,8 +203,13 @@ def test_duplicate_goal_keeps_original_owner(setup):
     assert dest == B and response[:8] == bytes([2]) * 8
     assert not deserialize_message(response[8:], SEND.Response).accepted
     publisher.publish(status)
+    status.status_list[0].status = GoalStatus.STATUS_CANCELING
+    publisher.publish(status)
     device.reply(tid, 6, 0, bytes([0]))
-    assert device.outgoing(0x411)[1] == A
+    _, destination, update = device.outgoing(0x411)
+    assert destination == A
+    assert deserialize_message(update[8:], GoalStatus).status == GoalStatus.STATUS_CANCELING
+    status.status_list[0].status = GoalStatus.STATUS_CANCELED
     publisher.publish(status)
     assert device.outgoing(0x411)[1] == A
     rclpy.spin_once(node, timeout_sec=0.2)

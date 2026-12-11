@@ -95,7 +95,11 @@ public:
         auto &raw = serialized.get_rcl_serialized_message();
         std::copy(bytes.begin(), bytes.end(), raw.buffer);
         raw.buffer_length = bytes.size();
-        check(rmw_deserialize(&raw, support, data), "deserialize");
+        deserialize(serialized);
+    }
+    void deserialize(const rclcpp::SerializedMessage &serialized)
+    {
+        check(rmw_deserialize(&serialized.get_rcl_serialized_message(), support, data), "deserialize");
     }
     void reset()
     {

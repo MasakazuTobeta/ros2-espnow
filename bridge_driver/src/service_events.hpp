@@ -52,8 +52,7 @@ private:
     {
         size_t result = 0;
         for (const auto &rpc : endpoints_)
-            if (rpc->kind == "services")
-                result += clients ? !rpc->remote : rpc->remote;
+            result += clients ? !rpc->remote : rpc->remote;
         return result;
     }
     void add(rcl_wait_set_t &set)
@@ -63,7 +62,7 @@ private:
         check(rcl_wait_set_add_guard_condition(&set, &guard_.get_rcl_guard_condition(), nullptr),
               "Service topology guard");
         for (const auto &rpc : endpoints_)
-            if (rpc->kind == "services") add_endpoint(set, *rpc);
+            add_endpoint(set, *rpc);
     }
     void add_endpoint(rcl_wait_set_t &set, Rpc &rpc)
     {

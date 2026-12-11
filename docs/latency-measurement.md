@@ -78,7 +78,10 @@ rejected run retains raw evidence but should not be reported as bridge overhead.
 Use `--topic-only` for Topic delivery or `--service-only` for Service RTT.
 These selectors are mutually exclusive; the default still measures all groups.
 Options include `--topic-samples`, `--service-samples`, `--action-samples`,
-`--warmup`, `--service-interval` (finite, nonnegative; zero enables short bursts),
+`--warmup`, `--service-interval` and `--action-interval` (finite, nonnegative).
+A zero interval enables short bursts. Action trials default to zero idle time.
+For a paced comparison with Service use `--action-interval 0.05`. Both intervals
+are applied outside the timed trials. Other options include
 `--topic-interval`, `--topic-bytes` (32..1000), `--timeout`, `--domain`
 and `--action-result-retention`. Use `--help` for all options. Topic payloads are
 kept within one radio frame. Only one call or goal is active at a time. Direct
@@ -141,6 +144,8 @@ For one publishing bridge and one through five receiving bridges, see the
 bridged delivery, keeping data size and publish frequency fixed.
 
 See the [Service latency evaluation](service-latency.md) for the Service investigation.
+See the [Action latency evaluation](action-latency.md) for Goal acceptance,
+Feedback, Result and cancellation.
 
 For repeated request-only and response-only throughput boundaries, see
 [Service capacity measurement](service-capacity.md).
