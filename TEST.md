@@ -53,6 +53,31 @@ Run `pytest` with that environment active. The root suite runs the transport and
 
 Run the [UDP-NOW transport suite](udp_now/README.md) and the [isolated ROS proxy suite](bridge_driver/README.md#isolated-integration-test) on each target distribution. The proxy suite creates its own Docker internal network and two independent localhost-only ROS graphs. It removes the test containers and network on exit.
 
+### Driver fault injection
+
+Root `pytest` runs the following scenarios in the isolated proxy and transport
+suites for every target ROS distribution.
+
+| Area | Faults and recovery checks |
+| --- | --- |
+| USB and configuration | Incomplete notifications, throttled error bursts, queue overflow, rejected PHY settings, USB timeout, configuration replay and delayed notifications from the previous connection. |
+| Topic routing | Oversized data, damaged frames, unmatched scope, source, name and type, and reflection suppression for identical samples. |
+| Service and Action | A missing reply, wrong peer, unrelated operation or ID, duplicate reply, competing servers, and cancellation that is outside the supported scope. |
+| Mixed load | Saturate the outbound RPC table with Service and Action calls while Topic and diagnostics continue, and saturate the inbound RPC table while the application is stalled. |
+| Shared radio core | Serial backpressure followed by a reliable retry, mismatched ACKs, bounded retry exhaustion and subsequent transmission. Consecutive header-only and empty advertisement inputs exercise rejection counters and valid RPC and USB progress without using a radio or socket. |
+| Repeated broadcast advertisements | A third peer sends 24 valid announcements at up to 10 Hz while the other two exchange tagged Topic traffic and query USB state. UDP-NOW runs this on loopback in CI. |
+
+The proxy tests use a scripted NCP on a Linux PTY. For faults with an ERROR
+diagnostic, check the reason and require a valid follow-up operation within a
+deadline while the original process stays alive. For intentionally filtered
+traffic, check for no delivery or forwarding. For rejected ROS requests,
+check the return code. The radio ACK timeout diagnostic is a known gap
+reported as an expected failure after its liveness and response checks pass.
+
+These suites cover host processes and the shared radio core. Physical RF
+interference, watchdog reset causes and firmware resource exhaustion are tracked
+separately in the [firmware recovery requirements](docs/firmware-bringup.md#recovery-requirements).
+
 ### ESP32 Firmware
 
 Activate ESP-IDF and run from the repository root. The tracked configuration targets ESP32-S3. Keep the local configuration and build output together under `.runtime/`.
@@ -65,6 +90,21 @@ idf.py -C esp_now -B "$state/build" -D SDKCONFIG="$state/sdkconfig" build
 ```
 
 For another chip, select a separate target directory and run `set-target` for the verified target using the same project, build and configuration options before building. The firmware CI uses ESP-IDF `release-v5.4` and targets ESP32-C3, S3 and C6.
+
+### Three-radio advertisement load
+
+On an isolated radio bench with three dedicated, compatible ESP32s, opt in
+to the same bounded advertisement scenario used by UDP-NOW. The test
+selects a dedicated scope, verifies traffic and control requests during
+and after the announcements, then restores the three radios' configurations.
+
+```bash
+BRIDGE_TEST_ADVERTISEMENT_LOAD=1 pytest -q tests/test_hardware.py
+```
+
+The check is skipped unless explicitly enabled and three compatible
+devices respond. RF isolation is required for this test. The Docker
+network isolates IP traffic.
 
 ### Automatic hardware tests and consent
 

@@ -2,9 +2,9 @@
 #include "../../esp_now/common/status_led.hpp"
 #include <stdexcept>
 
-void require(bool value)
+void require(bool value, const char *message = "Spinel codec check failed")
 {
-    if (!value) throw std::runtime_error("Spinel codec check failed");
+    if (!value) throw std::runtime_error(message);
 }
 
 bridge::Bytes command(uint32_t code, uint32_t property, const bridge::Bytes &value)
@@ -223,6 +223,116 @@ void duplicate_cache_admission()
     require(forwarded == 104 && acks == 106);
 }
 
+void wrong_ack_leaves_exchange_bounded()
+{
+    const bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2}, other{2,0,0,0,0,3};
+    const bridge::Bytes id(8, 1);
+    unsigned sends = 0;
+    std::vector<bridge::Bytes> notifications;
+    bridge::NetworkCore core(local, [&](const auto &, const auto &) { ++sends; return true; },
+        [&](const auto &message) {
+            if (message.front() == 0x80) notifications.push_back(message);
+            return true;
+        });
+    core.usb(command(4, bridge::peers_property, peer));
+    auto send = [&](uint16_t code) {
+        const auto wire = bridge::radio_frame(0, code, local, id);
+        auto value = peer;
+        bridge::number(value, wire.size(), 2);
+        value.insert(value.end(), wire.begin(), wire.end());
+        core.usb(command(3, bridge::stream_property, value));
+    };
+    send(bridge::service_request);
+    core.tick(0);
+    core.receive(other, bridge::radio_frame(0, bridge::request_ack, other, id));
+    core.receive(peer, bridge::radio_frame(0, bridge::response_ack, peer, id));
+    core.receive(peer, bridge::radio_frame(0, bridge::request_ack, peer, bridge::Bytes(8, 2)));
+    for (unsigned now : {100, 200, 300, 400}) core.tick(now);
+    require(sends == 4 && notifications.size() == 1);
+    bridge::Reader event(notifications.front());
+    require(event.number(1) == 0x80 && bridge::unpack(event) == 6);
+    require(bridge::unpack(event) == bridge::timeout_property);
+    require(event.take(6) == peer && event.take(8) == id && event.number(1) == 0);
+    core.tick(800);
+    require(sends == 4 && notifications.size() == 1);
+    send(bridge::topic_code);
+    core.tick(801);
+    require(sends == 5);
+}
+
+void serial_backpressure_allows_a_reliable_retry()
+{
+    const bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2};
+    bool serial_available = false;
+    unsigned delivered = 0, acks = 0;
+    bridge::NetworkCore core(local, [&](const auto &, const auto &wire) {
+        require(bridge::parse_radio(wire).function == bridge::request_ack);
+        ++acks;
+        return true;
+    }, [&](const auto &) {
+        if (!serial_available) return false;
+        ++delivered;
+        return true;
+    });
+    const auto wire = bridge::radio_frame(0, bridge::send_goal_request, peer, bridge::Bytes(8, 1));
+    core.receive(peer, wire);
+    core.tick(0);
+    require(acks == 0 && delivered == 0);
+    serial_available = true;
+    core.receive(peer, wire);
+    core.tick(100);
+    core.receive(peer, wire);
+    core.tick(200);
+    require(acks == 2 && delivered == 1);
+}
+
+void short_advertisement_bursts_preserve_progress(bool truncate)
+{
+    const bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2}, source{2,0,0,0,0,3};
+    constexpr unsigned bursts = 4, inputs_per_burst = 256;
+    unsigned delivered = 0, acknowledgments = 0;
+    bridge::Bytes reply;
+    bridge::NetworkCore core(local, [&](const auto &destination, const auto &wire) {
+        require(destination == peer && bridge::parse_radio(wire).function == bridge::request_ack, "Unexpected send during short advertisement burst");
+        ++acknowledgments;
+        return true;
+    }, [&](const auto &value) {
+        if (value.front() == 0x80) ++delivered;
+        else reply = value;
+        return true;
+    });
+    auto short_frame = bridge::radio_frame(0, bridge::advertisement_code, source, {});
+    if (truncate) short_frame.resize(short_frame.size() - 2);
+    for (unsigned window = 0; window <= bursts; ++window) {
+        if (window < bursts)
+            for (unsigned i = 0; i < inputs_per_burst; ++i) core.receive(source, short_frame);
+        const auto request = bridge::radio_frame(0, bridge::service_request, peer, bridge::Bytes(8, window));
+        core.receive(peer, request);
+        core.tick(window);
+        require(delivered == window + 1 && acknowledgments == window + 1,
+                "Valid request did not make progress after short advertisement burst");
+        core.usb(command(2, bridge::info_property, {}));
+        bridge::Reader info(reply);
+        require(info.number(1) == 0x81 && bridge::unpack(info) == 6 &&
+                bridge::unpack(info) == bridge::info_property, "Control query failed after short advertisement burst");
+    }
+    core.usb(command(2, bridge::stats_property, {}));
+    bridge::Reader stats(reply);
+    stats.number(1);
+    require(bridge::unpack(stats) == 6 && bridge::unpack(stats) == bridge::stats_property, "Stats query failed after short advertisement burst");
+    stats.take(21);  // All fields before RX drops, including TX drops.
+    const auto drops = stats.number(4);
+    if (drops != bursts * inputs_per_burst)
+        throw std::runtime_error("Short advertisement drop count (" +
+                                 std::string(truncate ? "truncated" : "empty") + "): " +
+                                 std::to_string(drops));
+    core.usb(command(2, bridge::peers_property, {}));
+    bridge::Reader peers(reply);
+    peers.number(1);
+    require(bridge::unpack(peers) == 6 && bridge::unpack(peers) == bridge::peers_property, "Peer query failed after short advertisement burst");
+    require(peers.take(peers.remaining()) == peer, "Unexpected peer list after short advertisement burst");
+}
+
 void activity_led()
 {
     bridge::StatusLed led;
@@ -243,6 +353,10 @@ int main()
     idle_deadlines();
     retry_deadline_after_idle();
     duplicate_cache_admission();
+    wrong_ack_leaves_exchange_bounded();
+    serial_backpressure_allows_a_reliable_retry();
+    short_advertisement_bursts_preserve_progress(true);
+    short_advertisement_bursts_preserve_progress(false);
     activity_led();
     asynchronous_completion();
     queued_host_send_has_a_deadline();

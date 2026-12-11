@@ -71,6 +71,9 @@ class Radio(Device):
     def inject(self, mac, operation, payload):
         domain = os.getenv('ROS_DOMAIN_ID', '0')
         wire = radio(operation, mac, payload, crc(('ros2-espnow-' + domain).encode()))
+        self.deliver(mac, wire)
+
+    def deliver(self, mac, wire):
         value = struct.pack('<I', self.handle(mac)) + mac + LOCAL + bytes([216])
         self.reply(0, 6, 2000006, value + struct.pack('<H', len(wire)) + wire)
 
@@ -100,8 +103,8 @@ class Radio(Device):
         return tid, mac, payload
 
 
-@pytest.fixture
-def setup(tmp_path):
+@contextmanager
+def scripted_driver(tmp_path):
     rclpy.init()
     node = rclpy.create_node('review_reproduction')
     master, slave = pty.openpty()
@@ -109,10 +112,10 @@ def setup(tmp_path):
     log = tmp_path / 'driver.log'
     driver = None
 
-    def start(kind, name, typename, role, timeout=3.0):
+    def start(config_text, timeout=3.0):
         nonlocal driver
         config = tmp_path / 'bridge.yaml'
-        config.write_text(f'{kind}: [{{name: {name}, type: {typename}, role: {role}}}]')
+        config.write_text(config_text)
         with log.open('w') as output:
             driver = subprocess.Popen([
                 '/tmp/ws/install/bridge_driver/lib/bridge_driver/driver', '--ros-args',
@@ -120,17 +123,35 @@ def setup(tmp_path):
                 '-p', f'response_timeout_sec:={timeout}', '-p', 'result_retention_sec:=0.3',
                 '-p', 'discovery_timeout_sec:=30.0'], stderr=output)
         device.handshake()
+        return driver
 
     try:
         yield node, device, start, log
     finally:
-        if driver:
-            driver.terminate()
-            driver.wait(timeout=5)
-        os.close(master)
-        os.close(slave)
-        node.destroy_node()
-        rclpy.shutdown()
+        try:
+            if driver and driver.poll() is None:
+                driver.terminate()
+                try:
+                    driver.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    driver.kill()
+                    driver.wait(timeout=5)
+                    pytest.fail('Driver did not shut down within five seconds')
+        finally:
+            os.close(master)
+            os.close(slave)
+            node.destroy_node()
+            rclpy.shutdown()
+
+
+@pytest.fixture
+def setup(tmp_path):
+    with scripted_driver(tmp_path) as (node, device, start_driver, log):
+        def start(kind, name, typename, role, timeout=3.0):
+            config = f'{kind}: [{{name: {name}, type: {typename}, role: {role}}}]'
+            return start_driver(config, timeout)
+
+        yield node, device, start, log
 
 
 def test_expired_request_is_removed_from_usb_queue(setup):

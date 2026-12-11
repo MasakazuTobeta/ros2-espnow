@@ -126,9 +126,9 @@ class Host:
 
 
 @contextlib.contextmanager
-def hosts():
+def hosts(count=2):
     with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
-        sockets = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+        sockets = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(count)]
         for sock in sockets:
             stack.callback(sock.close)
             sock.bind(('127.0.0.1', 0))
@@ -136,11 +136,11 @@ def hosts():
         for sock in sockets:
             sock.close()
         result = []
-        for index in range(2):
+        for index in range(count):
             path = Path(directory) / f'{index}.yaml'
+            peers = json.dumps([address for offset, address in enumerate(addresses) if offset != index])
             path.write_text('protocol: spinel\nmac: "02:00:00:00:00:0' + str(index + 1) +
-                            '"\nbind: "' + addresses[index] + '"\npeers: ["' +
-                            addresses[1 - index] + '"]\n')
+                            '"\nbind: "' + addresses[index] + '"\npeers: ' + peers + '\n')
             process = subprocess.Popen([os.environ['UDP_NOW_BINARY'], str(path)],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        text=True)
@@ -250,3 +250,47 @@ def test_reply_routes_before_sender_advertisement():
         reply = radio(0x302, mac_b, request_id + b'result')
         assert b.send(mac_a, reply) == (6, 0, b'\x00')
         assert a.radio_event(0x302) == reply
+
+
+def check_bounded_advertisement_load(hosts, macs):
+    """Check that a third peer's repeated announcements leave ordinary traffic usable."""
+    announcer, sender, receiver = hosts
+    announcer_mac, sender_mac, receiver_mac = macs
+    scope = 0x91B4
+    config = struct.pack('<BBH', 0, 11, scope)
+    for host in hosts:
+        assert host.command(3, 2000002, config) == (6, 2000002, config)
+    assert sender.command(4, 2000001, receiver_mac) == (7, 2000001, receiver_mac)
+    assert receiver.command(4, 2000001, sender_mac) == (7, 2000001, sender_mac)
+    broadcast = bytes([255]) * 6
+    empty = b'{"topics":[],"services":[],"actions":[]}'
+    for source, destination, mac in ((sender, receiver, sender_mac),
+                                     (receiver, sender, receiver_mac)):
+        wire = radio(0x101, mac, empty, scope)
+        assert source.send(broadcast, wire) == (6, 0, b'\0')
+        assert destination.radio_event(0x101) == wire
+
+    def check_delivery(index):
+        data = radio(0x201, sender_mac, struct.pack('>IIH', 1, 2, index), scope)
+        assert sender.send(receiver_mac, data) == (6, 0, b'\0')
+        assert receiver.radio_event(0x201) == data
+        identity = receiver.command(2, 2000000)
+        assert identity[:2] == (6, 2000000) and identity[2][2:8] == receiver_mac
+
+    announcement = radio(0x101, announcer_mac, empty, scope)
+    check_delivery(0)
+    deadline = time.monotonic() + 8
+    for index in range(1, 25):
+        assert time.monotonic() < deadline
+        assert announcer.send(broadcast, announcement) == (6, 0, b'\0')
+        if index % 6 == 0:
+            assert receiver.radio_event(0x101) == announcement
+            check_delivery(index)
+        time.sleep(0.1)
+    check_delivery(25)
+
+
+def test_bounded_advertisement_load_with_three_udp_peers():
+    macs = [bytes((2, 0, 0, 0, 0, index)) for index in range(1, 4)]
+    with hosts(count=3) as network:
+        check_bounded_advertisement_load(network, macs)

@@ -31,7 +31,9 @@ def test_native_hardware():
     evidence.mkdir(parents=True)
     devices = [dict(device, port=f'/dev/bridge-test-{index}') for index, device in enumerate(candidates)]
     mapping = device_mapping(candidates, devices)
+    rf_load = os.environ.get('BRIDGE_TEST_ADVERTISEMENT_LOAD', '0')
     command = ['docker', 'run', '--rm', '--network', 'none', *mapping,
+               '-e', f'BRIDGE_TEST_ADVERTISEMENT_LOAD={rf_load}',
                '-v', f'{ROOT}:/src:ro', '-v', f'{evidence}:/evidence',
                '-e', 'ESP_NOW_TEST_DEVICES=' + json.dumps(devices), image,
                'bash', '-c', 'source /tmp/ws/install/setup.bash && exec python3 -m pytest '

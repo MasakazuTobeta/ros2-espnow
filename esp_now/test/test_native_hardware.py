@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'udp_now/test'))
-from test_spinel import Host, hdlc, packed, radio
+from test_spinel import Host, check_bounded_advertisement_load, hdlc, packed, radio
 
 EVIDENCE = Path('/evidence')
 
@@ -79,8 +79,8 @@ def restore(host, configuration, peers, discovery, rate):
     assert host.command(3, 2000002, configuration) == (6, 2000002, configuration)
 
 
-@pytest.fixture
-def pair(devices):
+@contextlib.contextmanager
+def configured_hosts(devices):
     with contextlib.ExitStack() as stack:
         hosts = []
         for device in devices:
@@ -96,6 +96,28 @@ def pair(devices):
             set_phy_rate(host, struct.pack('<I', 1000))
             hosts.append(host)
         yield hosts, [bytes.fromhex(device['mac'].replace(':', '')) for device in devices]
+
+
+@pytest.fixture
+def pair(devices):
+    with configured_hosts(devices) as hosts:
+        yield hosts
+
+
+def test_bounded_advertisement_load_with_three_native_peers(devices):
+    if os.environ.get('BRIDGE_TEST_ADVERTISEMENT_LOAD') != '1':
+        pytest.skip('Enable the RF load check on an isolated bench with dedicated devices')
+    used = {device['mac'] for device in devices}
+    candidates = json.loads(os.environ.get('ESP_NOW_TEST_DEVICES', '[]'))
+    third = next((verified for candidate in candidates if candidate['mac'] not in used
+                  if (verified := probe(candidate))), None)
+    if third is None:
+        pytest.skip('Three native Spinel radios are required for advertisement load')
+    participants = [*devices, third]
+    with configured_hosts(participants) as (radios, macs):
+        check_bounded_advertisement_load(radios, macs)
+    (EVIDENCE / 'advertisement-load.json').write_text(json.dumps({'devices': participants}))
+
 
 
 def test_configurable_phy_rates_and_lr_reception(pair):
