@@ -461,6 +461,11 @@ private:
         get_node_topics_interface()->add_subscription(sub, nullptr);
         return sub;
     }
+    static uint32_t lifespan_ms(const rclcpp::QoS &quality)
+    {
+        const auto &duration = quality.get_rmw_qos_profile().lifespan;
+        return duration.sec * 1000 + duration.nsec / 1000000;
+    }
     void add_topic(const YAML::Node &entry)
     {
         auto item = std::make_shared<Topic>();
@@ -475,8 +480,7 @@ private:
             item->tx |= text == "tx";
         }
         const auto quality = config::qos(entry, "qos", true);
-        const auto &duration = quality.get_rmw_qos_profile().lifespan;
-        const uint32_t lifespan = duration.sec * 1000 + duration.nsec / 1000000;
+        const auto lifespan = lifespan_ms(quality);
         if (item->rx) item->publisher = create_generic_publisher(item->name, item->type, quality);
         if (item->tx) {
             item->subscription = filtered_subscription(item->name, item->type, quality,
@@ -485,7 +489,8 @@ private:
                     auto item = weak.lock();
                     if (!item) return;
                     ++tx_topic_messages_;
-                    send_topic(*item, message, lifespan, info.get_rmw_message_info().source_timestamp);
+                    send_sample(bridge::acknowledged_topic_code, item->name_hash, item->type_hash,
+                                message, lifespan, info);
                 });
         }
         topics_.push_back(item);
@@ -528,7 +533,7 @@ private:
         action->remote = remote;
         action->library = std::make_shared<TypeLibrary>(type);
         action->feedback = std::make_shared<Message>(*action->library, "_FeedbackMessage");
-        setup_updates(action, config::qos(entry, "feedback_qos"));
+        setup_updates(action, config::qos(entry, "feedback_qos", true));
         actions_.push_back(action);
     }
     void setup_updates(const std::shared_ptr<Action> &action, const rclcpp::QoS &feedback_qos)
@@ -541,13 +546,16 @@ private:
             action->status_publisher = create_publisher<action_msgs::msg::GoalStatusArray>(
                 status_name, rclcpp::QoS(1).transient_local());
         } else {
-            action->subscription = create_generic_subscription(
+            action->subscription = filtered_subscription(
                 feedback_name, action->type + "_FeedbackMessage", feedback_qos,
-                [this, weak = std::weak_ptr<Action>(action)](std::shared_ptr<rclcpp::SerializedMessage> message) {
+                [this, weak = std::weak_ptr<Action>(action), lifespan = lifespan_ms(feedback_qos)](
+                    const rclcpp::SerializedMessage &message, const rclcpp::MessageInfo &info) {
                     auto action = weak.lock();
                     if (!action) return;
-                    action->feedback->deserialize(*message);
-                    send_feedback(*action, *message);
+                    action->feedback->deserialize(message);
+                    if (auto goal = server_goal(*action, action->feedback->uuid()))
+                        send_sample(bridge::acknowledged_feedback_code, action->name_hash,
+                                    action->type_hash, message, lifespan, info, goal->mac);
                 });
             action->status_subscription = create_subscription<action_msgs::msg::GoalStatusArray>(
                 status_name, rclcpp::QoS(1).transient_local(),
@@ -584,18 +592,13 @@ private:
         if (send_stream(bridge::status_code, goal.name_hash, goal.type_hash, serialized, goal.mac))
             goal.sent_status = status.status;
     }
-    void send_feedback(Action &action, const rclcpp::SerializedMessage &message)
-    {
-        if (auto goal = server_goal(action, action.feedback->uuid()))
-            send_stream(bridge::feedback_code, action.name_hash, action.type_hash, message, goal->mac);
-    }
     void publish_action_update(const bridge::RadioFrame &frame, uint32_t name, uint32_t type,
                                const rclcpp::SerializedMessage &message)
     {
         for (auto &action : actions_) {
             if (!action->remote || action->name_hash != name || action->type_hash != type) continue;
-            if (frame.function == bridge::feedback_code) feedback_received(*action, frame.source, message);
-            else status_received(*action, frame.source, message);
+            if (frame.function == bridge::status_code) status_received(*action, frame.source, message);
+            else feedback_received(*action, frame.source, message);
         }
     }
     bool owns_goal(Action &action, const Bytes &mac, const Bytes &uuid)
@@ -691,26 +694,28 @@ private:
             return enqueue_routed(0, operation, size, prefix, body, request_id, deadline, retry_ms);
         auto view = views_.find(mac);
         return view != views_.end() && view->second.handle &&
-               enqueue_routed(view->second.handle, operation, size, prefix, body, request_id, deadline);
+               enqueue_routed(view->second.handle, operation, size, prefix, body, request_id, deadline, retry_ms);
     }
     bool send_stream(uint16_t operation, uint32_t name, uint32_t type,
                      const rclcpp::SerializedMessage &message, const Bytes &peer = {},
                      uint64_t deadline = 0, uint8_t retry_ms = 0)
     {
         const auto &raw = message.get_rcl_serialized_message();
-        auto prefix = operation == bridge::acknowledged_topic_code ? next_id() : Bytes{};
+        auto prefix = bridge::acknowledged_sample(operation) ? next_id() : Bytes{};
         prefix.reserve(prefix.size() + 8);
         bridge::number(prefix, name, 4, true);
         bridge::number(prefix, type, 4, true);
         return send_payload(peer, operation, bridge::bytes_view(prefix),
                             {raw.buffer, raw.buffer_length}, {}, deadline, retry_ms);
     }
-    void send_topic(const Topic &topic, const rclcpp::SerializedMessage &message,
-                    uint32_t lifespan, int64_t source_ns)
+    void send_sample(uint16_t operation, uint32_t name, uint32_t type,
+                     const rclcpp::SerializedMessage &message, uint32_t lifespan,
+                     const rclcpp::MessageInfo &info, const Bytes &peer = {})
     {
         uint64_t deadline = 0;
         uint8_t retry_ms = 0;
         if (lifespan) {
+            const auto source_ns = info.get_rmw_message_info().source_timestamp;
             const auto wall_now = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
             const auto age = source_ns > 0 && source_ns < wall_now
@@ -719,8 +724,7 @@ private:
             deadline = milliseconds() + lifespan - age;
             retry_ms = std::clamp<uint32_t>(lifespan / 4, 1, bridge::default_topic_retry_ms);
         }
-        send_stream(bridge::acknowledged_topic_code, topic.name_hash, topic.type_hash,
-                    message, {}, deadline, retry_ms);
+        send_stream(operation, name, type, message, peer, deadline, retry_ms);
     }
     bool enqueue_routed(uint32_t handle, uint16_t operation, size_t size, bridge::ByteView prefix,
                         bridge::ByteView body, const Bytes &request_id, uint64_t deadline,
@@ -859,6 +863,7 @@ private:
             return;
         case bridge::topic_code:
         case bridge::acknowledged_topic_code:
+        case bridge::acknowledged_feedback_code:
         case bridge::feedback_code:
         case bridge::status_code:
             stream_received(frame);
@@ -871,7 +876,7 @@ private:
     void stream_received(const bridge::RadioFrame &frame)
     {
         bridge::Reader reader(frame.payload);
-        if (frame.function == bridge::acknowledged_topic_code) reader.take_view(8);
+        if (bridge::acknowledged_sample(frame.function)) reader.take_view(8);
         auto name = reader.number(4, true);
         auto type = reader.number(4, true);
         auto body = reader.take_view(reader.remaining());

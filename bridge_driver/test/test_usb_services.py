@@ -13,6 +13,9 @@ import time
 
 import pytest
 import rclpy
+from example_interfaces.srv import AddTwoInts
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.task import Future
 from std_srvs.srv import SetBool, Trigger
 from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import SetParametersAtomically
@@ -124,25 +127,35 @@ def test_transport_peer_services_update_a_running_udp_now(tmp_path):
             sock.bind(('127.0.0.1', 0))
         local, retained, added = ['127.0.0.1:' + str(sock.getsockname()[1]) for sock in sockets]
         sockets[0].close()
-        config = tmp_path / 'udp.yaml'
-        config.write_text('protocol: spinel\nmac: "02:00:00:00:00:01"\n'
-                          f'bind: "{local}"\npeers: ["{retained}"]\n')
-        emulator = subprocess.Popen(['/tmp/udp-build/udp-now', str(config)], text=True,
-                                    stdout=subprocess.PIPE)
-        cleanup.callback(stop_test_process, emulator)
-        assert select.select([emulator.stdout], [], [], 3)[0]
-        port = emulator.stdout.readline().strip()
-        yaml_file = tmp_path / 'bridge.yaml'
-        yaml_file.write_text('{}')
-        driver = subprocess.Popen(['/tmp/ws/install/bridge_driver/lib/bridge_driver/driver',
-                                   '--ros-args', '-p', 'port:=' + port, '-p', f'config_file:={yaml_file}'])
-        cleanup.callback(stop_test_process, driver)
+        sockets[1].close()
+        starts = [start_udp_driver(cleanup, tmp_path, index, endpoint, peer)
+                  for index, endpoint, peer in ((1, local, retained), (2, retained, local))]
         rclpy.init()
         cleanup.callback(rclpy.shutdown)
         node = rclpy.create_node('live_udp_peer_services')
         cleanup.callback(node.destroy_node)
+        port = starts[0][0]
         check_live_peer_services(node, port, retained, added)
-        assert emulator.poll() is None and driver.poll() is None
+        assert all(process.poll() is None for _, *processes in starts for process in processes)
+
+
+def start_udp_driver(cleanup, path, index, endpoint, peer):
+    config = path / f'udp-{index}.yaml'
+    config.write_text(f'protocol: spinel\nmac: "02:00:00:00:00:0{index}"\n'
+                      f'bind: "{endpoint}"\npeers: ["{peer}"]\n')
+    emulator = subprocess.Popen(['/tmp/udp-build/udp-now', str(config)], text=True,
+                                stdout=subprocess.PIPE)
+    cleanup.callback(stop_test_process, emulator)
+    assert select.select([emulator.stdout], [], [], 3)[0]
+    port = emulator.stdout.readline().strip()
+    role = 'client' if index == 1 else 'server'
+    config = path / f'bridge-{index}.yaml'
+    config.write_text(f'services: [{{name: sum, type: example_interfaces/srv/AddTwoInts, role: {role}}}]')
+    driver = subprocess.Popen(['/tmp/ws/install/bridge_driver/lib/bridge_driver/driver',
+                               '--ros-args', '-r', f'__ns:=/side{index}', '-p',
+                               f'port:={port}', '-p', f'config_file:={config}'])
+    cleanup.callback(stop_test_process, driver)
+    return port, emulator, driver
 
 
 def stop_test_process(process):
@@ -151,14 +164,44 @@ def stop_test_process(process):
 
 
 def check_live_peer_services(node, port, retained, added):
-    state = node.create_client(Trigger, '/espnow_driver/get_connection_state')
-    listing = node.create_client(Trigger, '/espnow_driver/get_transport_peers')
-    editing = node.create_client(SetParametersAtomically, '/espnow_driver/edit_transport_peers')
-    assert all(client.wait_for_service(timeout_sec=3) for client in (state, listing, editing))
-    def get_state():
-        return json.loads(response(node, state.call_async(Trigger.Request())).message)
-    until(lambda: get_state()['connected'], node)
-    old = get_state()
+    prefix = '/side1/espnow_driver/'
+    state = node.create_client(Trigger, prefix + 'get_connection_state')
+    listing = node.create_client(Trigger, prefix + 'get_transport_peers')
+    editing = node.create_client(SetParametersAtomically, prefix + 'edit_transport_peers')
+    proxy = node.create_client(AddTwoInts, '/side1/sum')
+    requests = []
+    release = Future()
+
+    async def add(request, reply):
+        requests.append(request.a)
+        await release
+        reply.sum = request.a + request.b
+        return reply
+
+    group = MutuallyExclusiveCallbackGroup()
+    node.create_service(AddTwoInts, '/side2/sum', add, callback_group=group)
+    assert all(client.wait_for_service(timeout_sec=8) for client in (state, listing, editing, proxy))
+    old = connection_state(node, state)
+    pending = proxy.call_async(AddTwoInts.Request(a=17, b=25))
+    try:
+        until(lambda: requests == [17], node)
+        edit_unrelated_peer(node, listing, editing, retained, added)
+        assert not pending.done()
+    finally:
+        release.set_result(None)
+    assert response(node, pending).sum == 42
+    assert response(node, proxy.call_async(AddTwoInts.Request(a=19, b=24))).sum == 43
+    assert requests == [17, 19]
+    current = connection_state(node, state)
+    assert current['connected'] and current['port'] == port
+    assert current['disconnect_count'] == old['disconnect_count']
+
+
+def connection_state(node, client):
+    return json.loads(response(node, client.call_async(Trigger.Request())).message)
+
+
+def edit_unrelated_peer(node, listing, editing, retained, added):
     for name, expected in (('add', [retained, added]), ('remove', [retained])):
         parameter = Parameter(name=name, value=ParameterValue(
             type=ParameterType.PARAMETER_STRING, string_value=added))
@@ -166,9 +209,6 @@ def check_live_peer_services(node, port, retained, added):
         assert response(node, editing.call_async(request)).result.successful
         result = response(node, listing.call_async(Trigger.Request()))
         assert result.success and json.loads(result.message)['peers'] == expected
-    current = get_state()
-    assert current['connected'] and current['port'] == port
-    assert current['disconnect_count'] == old['disconnect_count']
 
 
 def test_boot_run_and_configuration_replay(usb):
@@ -252,7 +292,7 @@ def test_run_response_waits_for_configuration_ack(usb):
     tid, _ = radio.expect(3, 2000009)
     radio.reply(tid, 6, 2000009, b'')
     tid, _ = radio.expect(2, 2000006)
-    radio.reply(tid, 6, 2000006, b'\x03')
+    radio.reply(tid, 6, 2000006, b'\x04')
     tid, options = radio.expect(3, 2000007)
     radio.reply(tid, 6, 2000007, options)
     tid, rate = radio.expect(3, 2000012)
@@ -308,7 +348,7 @@ def test_maintenance_interval_and_event_driven_usb(usb):
     assert time.monotonic() - start < 0.15
     radio.reply(tid, 6, 2000009, b'')
     tid, _ = radio.expect(2, 2000006)
-    radio.reply(tid, 6, 2000006, b'\x03')
+    radio.reply(tid, 6, 2000006, b'\x04')
     tid, options = radio.expect(3, 2000007)
     radio.reply(tid, 6, 2000007, options)
     tid, rate = radio.expect(3, 2000012)
@@ -325,7 +365,7 @@ def test_maintenance_interval_and_event_driven_usb(usb):
     assert time.monotonic() - start < 0.15
     radio.reply(tid, 6, 2000009, b'')
     tid, _ = radio.expect(2, 2000006)
-    radio.reply(tid, 6, 2000006, b'\x03')
+    radio.reply(tid, 6, 2000006, b'\x04')
     tid, options = radio.expect(3, 2000007)
     radio.reply(tid, 6, 2000007, options)
     tid, rate = radio.expect(3, 2000012)

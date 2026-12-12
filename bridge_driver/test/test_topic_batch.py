@@ -43,7 +43,7 @@ def test_topic_destination_selection_belongs_to_ncp(tmp_path, supported, count, 
             check_transfer(device, message, lifespan)
         else:
             until(lambda: 'ESP-owned routing requires updated' in (tmp_path / 'driver.log').read_text(), node)
-            assert 'Routed encoding 2 is unsupported (expected 3)' in (tmp_path / 'driver.log').read_text()
+            assert 'Routed encoding 3 is unsupported (expected 4)' in (tmp_path / 'driver.log').read_text()
             with pytest.raises(TimeoutError):
                 device.receive(time.monotonic() + 0.1)
     finally:

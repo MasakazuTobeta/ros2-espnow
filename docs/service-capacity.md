@@ -35,12 +35,11 @@ again. Show midpoint medians and observed ranges separately from search resoluti
 Triangles indicate boundaries outside the tested frequency range.
 
 Run in Docker with localhost-only ROS and `--network none`, using verified ports,
-MACs and a recorded firmware profile. The normal 128-entry cache admits 103
-records; the maximum-capability evaluation below uses a temporary 2,048-entry
-profile. Select and record the intended profile before measuring. USB, radio retries, duplicate admission,
-DDS and the server all contribute to the measured boundary. A plateau near the
-rough two-second cache budget of 51.5 incoming reliable frames/s is possible and
-must not be described as a USB-only bandwidth limit.
+MACs and a recorded firmware profile. The current [shared receiver](discovery.md)
+admits 103 blocks of up to 64 IDs each. The historical single-ID cache could
+limit throughput to about 51.5 incoming reliable frames/s. Record the profile
+before measuring. USB, retries, duplicate admission, DDS and the server all
+contribute to the boundary.
 
 ## Run and plot
 
@@ -99,8 +98,8 @@ Every frequency bracket is at most 2.5 Hz wide. Six-second trials use a
 growth is checked again for twelve seconds. Docker uses localhost-only ROS
 and `--network none`. Both direct controls delivered all responses at 600 Hz.
 
-**Measurement firmware uses a 2,048-entry history (1,639 admitted); production
-remains 128 entries (103 admitted).** Reproduce the temporary profile by applying
+**Measurement firmware uses a 2,048-entry history (1,639 admitted); production at the
+time used 128 entries (103 admitted).** Reproduce the temporary profile by applying
 the [benchmark patch](measurements/service-capacity-benchmark.patch) to a disposable
 source copy of the measured revision `bd6444f` under `.runtime/` and building the
 native Spinel/XIAO C6 profiles. The patch targets that pre-routing source layout.
@@ -155,13 +154,13 @@ Use eleven sizes: 0, 64, 128, 256, 512, 768, 896, 1,024, 1,152, 1,280 and
 Keep historical evidence under `.runtime/` and replace the published figures and
 CSV/JSON files only after the new measurements pass validation.
 
-For a maximum-capability evaluation, use a temporary firmware build with a
+The historical maximum-capability evaluation used a temporary build with a
 nonbinding history limit, retaining two-second expiry, the 80% admission policy,
 duplicate suppression and reliable ACK/retries. A 2,048-entry nominal limit admits
 1,639 records, exceeding 1,200 arrivals in two seconds at the 600 Hz test ceiling
 plus a margin for queued calls. Verify peak occupancy, zero count-limit rejection,
 allocation-failure counts and free heap after measurement. Label this separately
-from the production 128-entry configuration and restore normal firmware afterward.
+from the original 128-entry configuration and restore normal firmware afterward.
 
 A diagnostic overload run identified a 2,358 ms interval from receiving a USB
 send request to radio completion, exceeding the driver's 2,000 ms USB deadline.

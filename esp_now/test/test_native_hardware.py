@@ -28,7 +28,7 @@ def probe(device):
         version, mac, limit, peers = struct.unpack('<H6sHH', result[2])
         assert (version, limit, peers) == (1, 1470, 19)
         assert mac.hex(':') == device['mac']
-        assert host.command(2, 2000006) == (6, 2000006, b'\x02')
+        assert host.command(2, 2000006) == (6, 2000006, b'\x04')
         rate = host.command(2, 2000012)
         assert rate[:2] == (6, 2000012) and len(rate[2]) == 4
         return device
@@ -157,6 +157,43 @@ def test_configurable_phy_rates_and_lr_reception(pair):
         rates_kbps=rates, deliveries=deliveries, asymmetric_rates=True,
         policy_before_peer=True, broadcast_before_peer=True,
         common_broadcast_unicast_policy=True, invalid_rejected=True, purge_preserves_rate=True)))
+
+
+def radio_counts(host):
+    _, _, _, sent, failed, received, dropped, _ = struct.unpack('<BHH5I', host.command(2, 2000003)[2])
+    return sent + failed, received, dropped
+
+
+def test_feedback_replay_and_retry_limit(pair):
+    (sender, receiver), (source, target) = pair
+    assert sender.command(4, 2000001, target)[:2] == (7, 2000001)
+    prefix = os.urandom(4) + struct.pack('>III', 1, 10, 20)
+    body = b'\x00\x01\x00\x00' + os.urandom(16) + bytes(4)
+    wire = radio(0x412, source, prefix + body)
+    _, received, _ = radio_counts(sender)
+    for attempt in (1, 2):
+        assert sender.send(target, wire) == (6, 0, b'\0')
+        if attempt == 1:
+            assert receiver.radio_event(0x412) == wire
+        time.sleep(0.06)
+        assert radio_counts(sender)[1] >= received + attempt
+    with pytest.raises(TimeoutError):
+        receiver.event(2000004, timeout=0.1)
+
+    # Keep the same RF channel. A different scope suppresses application ACKs.
+    config = struct.pack('<BBH', 0, 1, 124)
+    assert receiver.command(3, 2000002, config) == (6, 2000002, config)
+    before = radio_counts(sender)
+    fresh = radio(0x412, source, prefix[:4] + struct.pack('>I', 2) + prefix[8:] + body)
+    assert sender.send(target, fresh) == (6, 0, b'\0')
+    time.sleep(0.15)
+    after = radio_counts(sender)
+    delta = [end - start for start, end in zip(before, after)]
+    (EVIDENCE / 'feedback.json').write_text(json.dumps(dict(
+        replay_deliveries=1, missing_ack_attempts=delta[0], received=delta[1], drops=delta[2])))
+    assert delta == [3, 0, 1]
+    with pytest.raises(TimeoutError):
+        receiver.event(2000004, timeout=0.1)
 
 
 def test_maximum_escaped_frame(pair):

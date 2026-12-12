@@ -37,7 +37,7 @@ The radio hashes the YAML spelling, so use the same spelling on both ends.
 | --- | --- |
 | Topic | `qos` supports depth, reliability, durability, history and `lifespan_ms`. |
 | Service | `qos` supports depth, reliability, durability and history. |
-| Action | Use `qos` for services and `feedback_qos` for Feedback. |
+| Action | Use `qos` for services and `feedback_qos` for Feedback, including `lifespan_ms` as for Topics. |
 
 A positive `lifespan_ms` starts at the DDS source timestamp when available,
 otherwise at receipt. The driver forwards the remaining lifetime over USB.

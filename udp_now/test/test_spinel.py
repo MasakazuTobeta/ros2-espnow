@@ -433,7 +433,8 @@ def exercise_live_edit(host, peers, local_address):
         finish_exchange_after_peer_edits(host, retained, added, local_address, operation)
 
 
-def test_edit_udp_peers_keeps_existing_pty_and_routes(tmp_path):
+@pytest.fixture
+def live_radio(tmp_path):
     with contextlib.ExitStack() as stack:
         local, *peers = [stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
                          for _ in range(4)]
@@ -451,4 +452,33 @@ def test_edit_udp_peers_keeps_existing_pty_and_routes(tmp_path):
         assert select.select([process.stdout], [], [], 3)[0]
         host = Host(process.stdout.readline().strip())
         stack.callback(host.port.close)
-        exercise_live_edit(host, peers, local_address)
+        yield host, peers, local_address
+
+
+def test_edit_udp_peers_keeps_existing_pty_and_routes(live_radio):
+    exercise_live_edit(*live_radio)
+
+
+def test_feedback_retries_and_duplicate_acks(live_radio):
+    host, (peer, other, _), address = live_radio
+    local = bytes.fromhex('020000000001')
+    remote = bytes.fromhex('020000000002')
+    assert host.command(2, 2000006) == (6, 2000006, b'\x04')
+    assert host.command(3, 2000007, struct.pack('<IB', 5000, 1))[:2] == (6, 2000007)
+    assert host.command(3, 2000002, struct.pack('<BBH', 0, 3, 123))[:2] == (6, 2000002)
+    peer.sendto(radio(0x101, remote, b'{"topics":[]}'), address)
+    handle = host.event(2000006)[:4]
+    sample = struct.pack('>IIII', 1, 2, 3, 4) + b'\x00\x01\x00\x00' + bytes(range(16)) + bytes(4)
+    frame = radio(0x412, local, sample)
+    assert host.command(3, 2000006, handle + struct.pack('<H', len(frame)) + frame) == (6, 0, b'\0')
+    for _ in range(3):  # Withhold every ACK.
+        assert_udp_frame(peer, frame)
+    assert_udp_silent(peer)
+    assert_udp_silent(other)
+    incoming = radio(0x412, remote, sample)
+    for _ in range(2):
+        peer.sendto(incoming, address)
+        assert_udp_frame(peer, radio(0x503, local, sample[:8]))
+    assert host.event(2000006)[19:] == incoming
+    with pytest.raises(TimeoutError):
+        host.event(2000006, timeout=0.1)
