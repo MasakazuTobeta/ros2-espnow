@@ -26,7 +26,15 @@ actions:
 The opposite host uses `tx` and `role: server`. Install the same interface definitions and generated type support on both hosts. Names may be relative or absolute. Relative names resolve under the driver
 namespace on the local ROS graph. Radio name hashes use the YAML spelling,
 so matching relative names on separate hosts/namespaces share a wire identity.
-An absolute name and a relative name have different radio identities. Topic QoS supports depth, reliability, durability and history. Service QoS uses the same fields. Action service QoS uses `qos`, while Feedback uses `feedback_qos`.
+An absolute name and a relative name have different radio identities. Topic QoS
+supports depth, reliability, durability, history and optional `lifespan_ms`.
+Specify the lifespan as an integer in milliseconds. Zero selects the default
+10 ms retry interval and no lifespan limit. The source driver uses the
+DDS source timestamp when available and starts the lifetime at receipt
+otherwise. It forwards the remaining lifetime over USB for
+[Topic retries](discovery.md#topic-data). Service QoS supports depth,
+reliability, durability and history. Action service QoS uses `qos`, while
+Feedback uses `feedback_qos`.
 
 The driver derives scope and radio channel from the effective ROS domain and configures local advertisement descriptors. The ESP learns and expires wireless routes, selects destinations and manages radio peers. Linux keeps read-only observations for ROS proxy availability and exchange correlation. The driver exposes proxies after discovery. See the [Service lifecycle](discovery.md#service-request-lifecycle) for request IDs and deadlines and the [Action lifecycle](discovery.md#action-lifecycle) for Goal binding, cancellation and result retention. Generic Topic subscriptions filter the driver's own publishers using publisher GIDs before forwarding.
 
@@ -60,6 +68,26 @@ ros2 param set /espnow_driver maintenance_interval_us 1000
 ```
 
 The `protocol_namespace` parameter defaults to `ros2-espnow` and contributes to the radio scope.
+
+## Transport peers
+
+`~/get_transport_peers` returns the active endpoint list as JSON in a
+`std_srvs/srv/Trigger` response. Use `~/edit_transport_peers` with a
+`rcl_interfaces/srv/SetParametersAtomically` request containing one string
+parameter named `add` or `remove`. The driver sends these requests over the
+active Spinel session and reports whether the attached transport supports them.
+
+```bash
+ros2 service call /espnow_driver/get_transport_peers std_srvs/srv/Trigger '{}'
+ros2 service call /espnow_driver/edit_transport_peers \
+  rcl_interfaces/srv/SetParametersAtomically \
+  "{parameters: [{name: add, value: {type: 4, string_value: '192.168.20.30:47002'}}]}"
+```
+
+Use `name: remove` to delete an endpoint. UDP-NOW applies edits in memory
+while retaining the PTY and routes to other peers. Its startup YAML supplies
+the list on restart. The native ESP32 continues
+to learn its radio peers through discovery.
 
 ## PHY rate
 

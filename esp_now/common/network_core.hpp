@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <iomanip>
@@ -25,21 +26,41 @@ public:
     {
         if (mac_.size() != 6) throw std::invalid_argument("MAC length");
     }
+    NetworkCore(const NetworkCore &) = delete;
+    NetworkCore &operator=(const NetworkCore &) = delete;
 
     std::function<bool(uint8_t)> set_channel = [](uint8_t) { return true; };
     std::function<bool(const Bytes &, bool)> change_peer = [](const Bytes &, bool) { return true; };
     std::function<bool(uint32_t, const std::set<Bytes> &)> set_rate =
         [](uint32_t, const std::set<Bytes> &) { return true; };
+    std::function<unsigned(bool, ByteView, Bytes &)> transport_peers;
     void radio_complete(bool success)
     {
         if (!radio_inflight_) return;
         radio_inflight_ = false;
+        radio_wire_.reset();
         finish_radio(radio_header_, success);
         auto batch = radio_fanout_;
         radio_fanout_ = nullptr;
         finish_fanout(batch, success ? 0 : 1);
     }
     void receive_drops(uint32_t count) { rx_drops_ += count; }
+    // A platform transport can withdraw an individual endpoint immediately.
+    void forget_transport_peer(const Bytes &mac)
+    {
+        if (!edit_peer(mac, false)) return;
+        discovery_.forget(mac);
+        auto peer = learned_.find(mac);
+        if (peer != learned_.end()) {
+            notify_expired(mac, peer->second);
+            learned_.erase(peer);
+        }
+        for (auto it = pending_.begin(); it != pending_.end();) {
+            if (it->second.mac == mac) it = pending_.erase(it);
+            else ++it;
+        }
+        discard_peer_transmissions(mac);
+    }
     void usb(const Bytes &data)
     {
         uint8_t header = 0x80;
@@ -49,7 +70,7 @@ public:
             if ((header & 0xf0) != 0x80 || !(header & 15)) return;
             auto command = unpack(reader);
             auto property = unpack(reader);
-            dispatch(header, command, property, reader.take(reader.remaining()));
+            dispatch(header, command, property, reader.take_view(reader.remaining()));
         } catch (const std::out_of_range &) {
             status(header, 3);
         }
@@ -57,15 +78,32 @@ public:
 
     void receive(const Bytes &source, const Bytes &wire, int8_t rssi = -40)
     {
+        receive(source, bytes_view(wire), rssi);
+    }
+
+    void receive(const Bytes &source, ByteView wire, int8_t rssi = -40)
+    {
         try {
-            if (wire.size() > 1470) return;
+            if (wire.size() > radio_frame_limit) return;
             auto frame = parse_radio(wire);
-            if (frame.source != source || frame.scope != scope_) return;
-            ++rx_count_;
-            rssi_ = rssi;
-            dispatch_radio(source, wire, frame);
+            if (frame.source == source) receive_frame(frame, wire, rssi);
         } catch (const std::out_of_range &) {
             ++rx_drops_;
+        }
+    }
+
+    // Adapters that derive the MAC from the validated wire frame can decode it once.
+    bool receive_frame(const RadioFrame &frame, ByteView wire, int8_t rssi = -40)
+    {
+        if (wire.size() > radio_frame_limit || frame.scope != scope_) return false;
+        try {
+            ++rx_count_;
+            rssi_ = rssi;
+            dispatch_radio(frame.source, wire, frame);
+            return true;
+        } catch (const std::out_of_range &) {
+            ++rx_drops_;
+            return false;
         }
     }
 
@@ -73,12 +111,14 @@ public:
     {
         now_ = now;
         expire_duplicates();
+        expire_topic_windows();
         expire_discovery();
     }
     uint64_t next_deadline() const
     {
         if (!radio_inflight_ && queue_size()) return now_;
-        uint64_t due = enabled_ ? next_advertisement_ : UINT64_MAX;
+        uint64_t due = topic_deadline();
+        if (enabled_) due = std::min(due, next_advertisement_);
         for (const auto &entry : pending_) due = std::min(due, entry.second.due);
         for (const auto &entry : duplicates_) due = std::min(due, entry.second);
         for (const auto &queue : transmissions_)
@@ -97,22 +137,78 @@ public:
             advertise();
         }
         retry();
+        retry_topics();
         drain();
     }
 
 private:
-    void dispatch_radio(const Bytes &source, const Bytes &wire, const RadioFrame &frame)
+    void dispatch_radio(const Bytes &source, ByteView wire, const RadioFrame &frame)
     {
         if (frame.function == advertisement_code) {
             if (learn_advertisement(source, frame.payload)) forward(source, wire, true);
         } else if (ack_code(frame.function)) {
             acknowledge(source, frame);
+        } else if (frame.function == acknowledged_topic_code) {
+            receive_topic(source, wire, frame);
         } else if (request_code(frame.function) || response_code(frame.function)) {
             if (!learn_peer(source)) { ++rx_drops_; return; }
             reliable_receive(source, wire, frame);
         } else forward(source, wire, false);
     }
-    struct Pending { Bytes mac, wire, id; bool response; uint64_t due; unsigned attempts; };
+    using Wire = std::shared_ptr<const Bytes>;
+    struct Pending { Bytes mac; Wire wire; Bytes id; bool response; uint64_t due; unsigned attempts; };
+    static constexpr std::size_t topic_pending_limit = 128;
+    static constexpr std::size_t topic_window_limit = 256;
+    static constexpr unsigned topic_attempt_limit = 3;
+    static constexpr uint64_t topic_window_idle_ms = 5000;
+    using TopicSource = std::tuple<uint64_t, uint64_t, uint32_t>;
+    struct TopicWindow {
+        uint32_t newest = 0;
+        uint64_t seen = 0;
+        uint64_t expires = 0;
+
+        bool contains(uint32_t sequence) const
+        {
+            if (!seen || sequence > newest) return false;
+            const auto distance = newest - sequence;
+            return distance >= 64 || (seen & (uint64_t{1} << distance));
+        }
+
+        void record(uint32_t sequence)
+        {
+            if (sequence > newest) {
+                const auto distance = sequence - newest;
+                seen = distance < 64 ? seen << distance : 0;
+                newest = sequence;
+            }
+            seen |= uint64_t{1} << (newest - sequence);
+        }
+    };
+    void expire_topic_windows()
+    {
+        if (now_ < next_topic_sweep_) return;
+        for (auto it = topic_windows_.begin(); it != topic_windows_.end();) {
+            if (it->second.expires <= now_) it = topic_windows_.erase(it);
+            else ++it;
+        }
+        next_topic_sweep_ = topic_windows_.empty() ? UINT64_MAX : now_ + 1000;
+    }
+    struct TopicTiming { uint64_t interval, expires; };
+    struct TopicPending {
+        Bytes mac;
+        Wire wire;
+        TopicTiming timing;
+        uint64_t stream;
+        uint64_t due = UINT64_MAX;
+        unsigned attempts = 0;
+        bool queued = true;
+    };
+    uint64_t topic_deadline() const
+    {
+        auto due = next_topic_sweep_;
+        for (const auto &entry : topic_pending_) due = std::min(due, entry.second.due);
+        return due;
+    }
     struct LearnedPeer { uint32_t handle; uint64_t expires; uint64_t retry_at = 0; unsigned failures = 0; };
     bool learn_peer(const Bytes &mac)
     {
@@ -130,7 +226,7 @@ private:
         peer->second.failures = 0;
         return true;
     }
-    bool learn_advertisement(const Bytes &mac, const Bytes &payload)
+    bool learn_advertisement(const Bytes &mac, ByteView payload)
     {
         auto descriptors = parse_descriptors(payload);
         if (!discovery_.fits(mac, descriptors) || !learn_peer(mac)) { ++rx_drops_; return false; }
@@ -144,6 +240,8 @@ private:
             for (const auto &entry : queue)
                 if (entry.mac == mac) return true;
         for (const auto &entry : pending_)
+            if (entry.second.mac == mac) return true;
+        for (const auto &entry : topic_pending_)
             if (entry.second.mac == mac) return true;
         return false;
     }
@@ -223,8 +321,11 @@ private:
         packed(value, status_code);
         reply(header, 6, 0, value);
     }
-    void dispatch(uint8_t header, uint32_t command, uint32_t property, const Bytes &value)
+    void dispatch(uint8_t header, uint32_t command, uint32_t property, ByteView input)
     {
+        if (command == 3 && property == stream_property) { transmit(header, input); return; }
+        if (command == 3 && property == routed_property) { transmit_routed(header, input); return; }
+        const Bytes value(input.begin(), input.end());
         if (command == 2) { get(header, property, value); return; }
         if (property == peers_property) { peer_edit(header, command, value); return; }
         if (command != 3) { status(header, 2); return; }
@@ -232,14 +333,13 @@ private:
     }
     void set(uint8_t header, uint32_t property, const Bytes &value)
     {
+        if (property == transport_peers_property) { access_transport_peers(header, true, value); return; }
         if (property == routes_property) {
             if (!value.empty()) { status(header, 3); return; }
             purge_peers(header, routes_property);
             return;
         }
         if (property == advertise_property) { configure(header, value); return; }
-        if (property == stream_property) { transmit(header, value); return; }
-        if (property == routed_property) { transmit_routed(header, value); return; }
         if (property == discovery_property) { configure_discovery(header, value); return; }
         if (property == rate_property) { configure_rate(header, value); return; }
         status(header, 2);
@@ -257,6 +357,7 @@ private:
     }
     void get(uint8_t header, uint32_t property, const Bytes &request)
     {
+        if (property == transport_peers_property) { access_transport_peers(header, false, request); return; }
         if (property == routes_property) { query_routes(header, request); return; }
         if (!request.empty()) { status(header, 3); return; }
         if (property == rate_property) {
@@ -265,7 +366,7 @@ private:
             reply(header, 6, property, value);
             return;
         }
-        if (property == routed_property) { reply(header, 6, property, {2}); return; }
+        if (property == routed_property) { reply(header, 6, property, {routed_encoding_version}); return; }
         if (property == discovery_property) {
             Bytes value;
             number(value, lease_ms_, 4);
@@ -275,6 +376,13 @@ private:
         }
         get_standard(header, property, request);
     }
+    void access_transport_peers(uint8_t header, bool edit, const Bytes &request)
+    {
+        Bytes value;
+        const auto result = transport_peers ? transport_peers(edit, bytes_view(request), value) : 2;
+        if (edit || result) status(header, result);
+        else reply(header, 6, transport_peers_property, value);
+    }
     void get_standard(uint8_t header, uint32_t property, const Bytes &request)
     {
         if (!request.empty()) { status(header, 3); return; }
@@ -282,7 +390,7 @@ private:
         if (property == info_property) {
             number(value, 1, 2);
             value.insert(value.end(), mac_.begin(), mac_.end());
-            number(value, 1470, 2);
+            number(value, radio_frame_limit, 2);
             number(value, peer_capacity_, 2);
         } else if (property == peers_property) {
             for (const auto &peer : peers_) value.insert(value.end(), peer.begin(), peer.end());
@@ -317,7 +425,14 @@ private:
     bool edit_peer(const Bytes &mac, bool insert)
     {
         if (!change_peer(mac, insert)) return false;
-        if (insert) peers_.insert(mac); else peers_.erase(mac);
+        if (insert) peers_.insert(mac);
+        else {
+            peers_.erase(mac);
+            for (auto it = topic_pending_.begin(); it != topic_pending_.end();) {
+                if (it->second.mac == mac) it = topic_pending_.erase(it);
+                else ++it;
+            }
+        }
         return true;
     }
     void purge_peers(uint8_t header, uint32_t property = peers_property)
@@ -361,13 +476,15 @@ private:
         if ((scope != scope_ || channel != channel_) && !clear_learned()) return false;
         return set_channel(channel);
     }
-    struct Fanout { Bytes wire; uint8_t header; std::size_t remaining; unsigned result = 0; };
+    struct Fanout { uint8_t header; std::size_t remaining; unsigned result = 0; };
     struct Transmission {
-        Bytes mac, wire;
+        Bytes mac;
+        Wire wire;
         uint8_t header;
         uint64_t expires;
         Fanout *fanout = nullptr;
-        const Bytes &data() const { return fanout ? fanout->wire : wire; }
+        Bytes topic_key{};
+        bool final_topic_retry = false;
     };
     void finish_fanout(Fanout *batch, unsigned result)
     {
@@ -380,29 +497,44 @@ private:
             status(header, status_code);
         }
     }
+    void discard_peer_transmissions(const Bytes &mac)
+    {
+        for (auto &queue : transmissions_) {
+            for (auto it = queue.begin(); it != queue.end();) {
+                if (it->mac != mac) { ++it; continue; }
+                auto entry = std::move(*it);
+                it = queue.erase(it);
+                ++tx_drops_;
+                if (entry.fanout) finish_fanout(entry.fanout, 1);
+                else if (entry.header) status(entry.header, 1);
+            }
+        }
+    }
     void cancel_retries(const Transmission &entry)
     {
         for (auto it = pending_.begin(); it != pending_.end();) {
-            if (it->second.mac == entry.mac && it->second.wire == entry.wire)
+            if (it->second.mac == entry.mac && *it->second.wire == *entry.wire)
                 it = pending_.erase(it);
             else ++it;
         }
         for (auto &queue : transmissions_)
             queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const auto &queued) {
-                return !queued.header && queued.mac == entry.mac && queued.wire == entry.wire;
+                return !queued.header && queued.wire && queued.mac == entry.mac && *queued.wire == *entry.wire;
             }), queue.end());
     }
     void expire_queued()
     {
         for (auto &queue : transmissions_) {
             auto found = std::find_if(queue.begin(), queue.end(), [&](const auto &entry) {
-                return (entry.header || entry.fanout) && entry.expires <= now_;
+                return (entry.header || entry.fanout || entry.final_topic_retry) && entry.expires <= now_;
             });
             if (found == queue.end()) continue;
             auto expired = std::move(*found);
             queue.erase(found);
-            if (!expired.fanout) cancel_retries(expired);
             ++tx_drops_;
+            if (expired.final_topic_retry) continue;
+            if (!expired.topic_key.empty()) topic_pending_.erase(expired.topic_key);
+            if (!expired.fanout) cancel_retries(expired);
             if (expired.fanout) finish_fanout(expired.fanout, 12);
             else status(expired.header, 12);
         }
@@ -413,7 +545,7 @@ private:
         for (const auto &queue : transmissions_) count += queue.size();
         return count;
     }
-    unsigned priority(const Bytes &wire)
+    unsigned priority(ByteView wire)
     {
         auto code = uint16_t(wire.at(2)) << 8 | wire.at(3);
         if (code == advertisement_code) return 0;
@@ -421,11 +553,16 @@ private:
         if (request_code(code) || response_code(code)) return 2;
         return 3;
     }
-    bool send(const Bytes &mac, const Bytes &wire, uint8_t header = 0)
+    bool send(const Bytes &mac, Bytes wire)
     {
-        auto group = priority(wire);
+        return send(mac, std::make_shared<const Bytes>(std::move(wire)));
+    }
+    bool send(const Bytes &mac, const Wire &wire, uint8_t header = 0, const Bytes &topic_key = {})
+    {
+        auto group = priority(bytes_view(*wire));
         if (queue_size() >= 50) { ++tx_drops_; return false; }
-        transmissions_[group].push_back({mac, wire, header, header ? now_ + 500 : UINT64_MAX});
+        transmissions_[group].push_back({mac, wire, header, header ? now_ + 500 : UINT64_MAX,
+                                         nullptr, topic_key});
         return true;
     }
     void finish_radio(uint8_t header, bool success)
@@ -440,23 +577,31 @@ private:
         if (group == 4) return;
         auto entry = std::move(transmissions_[group].front());
         transmissions_[group].pop_front();
+        if (entry.final_topic_retry && !valid_final_retry(entry)) { ++tx_drops_; return; }
+        if (!begin_topic_attempt(entry.topic_key)) { finish_fanout(entry.fanout, 1); return; }
         radio_inflight_ = async_radio_;
         radio_header_ = entry.header;
         radio_destination_ = entry.mac;
         radio_fanout_ = entry.fanout;
-        bool success = radio_(entry.mac, entry.data());
-        if (!async_radio_ || !success) {
+        bool success = radio_(entry.mac, *entry.wire);
+        if (async_radio_ && success) radio_wire_ = std::move(entry.wire);
+        else {
             radio_inflight_ = false;
             radio_fanout_ = nullptr;
             finish_radio(entry.header, success);
             finish_fanout(entry.fanout, success ? 0 : 1);
         }
     }
+    bool valid_final_retry(const Transmission &entry) const
+    {
+        return now_ < entry.expires && peers_.count(entry.mac);
+    }
     Endpoint routed_endpoint(const RadioFrame &frame)
     {
         Reader reader(frame.payload);
         uint8_t kind = 0;
-        if (frame.function != topic_code) {
+        if (frame.function == acknowledged_topic_code) reader.take_view(8);
+        else if (frame.function != topic_code) {
             if (!initial_request(frame.function))
                 throw std::out_of_range("Unbound radio operation");
             reader.take(8);
@@ -467,36 +612,110 @@ private:
     std::set<Bytes> routed_destinations(uint32_t handle, const RadioFrame &frame)
     {
         if (!handle) return discovery_.destinations(routed_endpoint(frame), now_);
-        if (frame.function == topic_code || initial_request(frame.function))
+        if (topic_data_code(frame.function) || initial_request(frame.function))
             throw std::out_of_range("A new exchange must use discovery");
         for (const auto &[mac, peer] : learned_)
             if (peer.handle == handle) return {mac};
         return {};
     }
-    void transmit_routed(uint8_t header, const Bytes &value)
+    void transmit_routed(uint8_t header, ByteView value)
     {
         Reader reader(value);
         auto handle = reader.number(4);
-        auto wire = reader.take(reader.number(2));
-        if (reader.remaining() || wire.size() > 1470) { status(header, 3); return; }
+        auto wire = reader.take_view(reader.number(2));
+        if (wire.size() > radio_frame_limit) { status(header, 3); return; }
         auto frame = parse_radio(wire);
         if (frame.source != mac_ || frame.scope != scope_) {
             status(header, 3); return;
         }
+        auto timing = read_topic_timing(reader, frame.function);
         auto destinations = routed_destinations(handle, frame);
-        if (frame.function != topic_code) { routed_exchange(header, handle, destinations, wire, frame); return; }
+        if (!topic_data_code(frame.function)) { routed_exchange(header, handle, destinations, wire, frame); return; }
+        queue_topic(header, wire, frame, destinations, timing);
+    }
+    TopicTiming read_topic_timing(Reader &reader, uint16_t function) const
+    {
+        if (!reader.remaining()) return {default_topic_retry_ms, UINT64_MAX};
+        if (function != acknowledged_topic_code || reader.remaining() != 5)
+            throw std::out_of_range("Routed Topic timing");
+        const auto interval = reader.number(1);
+        const auto remaining = reader.number(4);
+        if (!interval || interval > default_topic_retry_ms || !remaining)
+            throw std::out_of_range("Routed Topic lifetime");
+        return {interval, now_ + remaining};
+    }
+    void queue_topic(uint8_t header, ByteView wire, const RadioFrame &frame,
+                     const std::set<Bytes> &destinations,
+                     TopicTiming timing = {default_topic_retry_ms, UINT64_MAX})
+    {
+        const auto id = frame.function == acknowledged_topic_code ? frame.payload.substr(0, 8) : ByteView{};
+        Reader endpoint(frame.payload.substr(id.size()));
+        const auto stream = endpoint.number(8, true);
+        auto result = prepare_topic(stream, id, destinations);
+        if (result) { status(header, result); return; }
         if (destinations.empty()) { status(header, 0); return; }
-        if (fanout_ || queue_size() + destinations.size() > 50) {
-            tx_drops_ += destinations.size();
-            status(header, 12); return;
+        auto owned_wire = std::make_shared<const Bytes>(wire.begin(), wire.end());
+        fanout_.emplace(Fanout{header, destinations.size()});
+        for (const auto &mac : destinations) {
+            Bytes key;
+            if (!id.empty()) {
+                key = exchange_key(mac, id, false);
+                topic_pending_.emplace(key, TopicPending{mac, owned_wire, timing, stream});
+            }
+            auto expires = std::min(now_ + 500, timing.expires);
+            transmissions_[3].push_back({mac, owned_wire, 0, expires, &*fanout_, std::move(key)});
         }
-        fanout_.emplace(Fanout{std::move(wire), header, destinations.size()});
-        auto batch = &*fanout_;
-        for (const auto &mac : destinations)
-            transmissions_[3].push_back({mac, {}, 0, now_ + 500, batch});
+    }
+    unsigned prepare_topic(uint64_t stream, ByteView id, const std::set<Bytes> &destinations)
+    {
+        if (!id.empty() && !fresh_topic(id, destinations)) return 3;
+        if (fanout_ && !destinations.empty()) {
+            tx_drops_ += destinations.size();
+            return 12;
+        }
+        auto final = take_final_topic_retries(stream, destinations);
+        if (destinations.empty()) return 0;
+        const auto needed = queue_size() + destinations.size();
+        if (needed > 50 ||
+            (!id.empty() && topic_pending_.size() + destinations.size() > topic_pending_limit)) {
+            tx_drops_ += destinations.size();
+            return 12;
+        }
+        const auto slots = std::min(final.size(), 50 - needed);
+        for (std::size_t i = 0; i < slots; ++i) transmissions_[3].push_back(std::move(final[i]));
+        return 0;
+    }
+    std::vector<Transmission> take_final_topic_retries(uint64_t stream, const std::set<Bytes> &destinations)
+    {
+        std::vector<Transmission> final;
+        const auto previous = topic_pending_.size();
+        for (auto it = topic_pending_.begin(); it != topic_pending_.end();) {
+            const auto &sample = it->second;
+            if (sample.stream != stream || !sample.attempts) { ++it; continue; }
+            const auto expires = std::min(now_ + 500, sample.timing.expires);
+            if (eligible_final_retry(sample, expires, destinations))
+                final.push_back({sample.mac, sample.wire, 0, expires, nullptr, {}, true});
+            it = topic_pending_.erase(it);
+        }
+        if (topic_pending_.size() != previous) remove_stale_topic_retries();
+        return final;
+    }
+    bool eligible_final_retry(const TopicPending &sample, uint64_t expires,
+                              const std::set<Bytes> &destinations) const
+    {
+        return sample.attempts < topic_attempt_limit && now_ < expires &&
+               destinations.count(sample.mac) &&
+               !(radio_wire_ == sample.wire && radio_destination_ == sample.mac);
+    }
+    void remove_stale_topic_retries()
+    {
+        auto &queue = transmissions_[3];
+        queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const Transmission &entry) {
+            return !entry.fanout && !entry.topic_key.empty() && !topic_pending_.count(entry.topic_key);
+        }), queue.end());
     }
     void routed_exchange(uint8_t header, uint32_t handle, const std::set<Bytes> &destinations,
-                         const Bytes &wire, const RadioFrame &frame)
+                         ByteView wire, const RadioFrame &frame)
     {
         if (destinations.size() != 1) { status(header, destinations.empty() ? 13 : 12); return; }
         if (queue_size() >= 50 || !reliable_capacity(frame)) { status(header, 12); return; }
@@ -528,34 +747,45 @@ private:
         if (!transmissions_[3].empty()) { burst_ = 0; return 3; }
         return 4;
     }
-    void transmit(uint8_t header, const Bytes &value)
+    void transmit(uint8_t header, ByteView value)
     {
         Reader reader(value);
         auto mac = reader.take(6);
         auto length = reader.number(2);
-        auto wire = reader.take(length);
-        if (reader.remaining() || wire.size() > 1470) { status(header, 3); return; }
+        auto wire = reader.take_view(length);
+        if (reader.remaining() || wire.size() > radio_frame_limit) { status(header, 3); return; }
         auto frame = parse_radio(wire);
         if (frame.source != mac_ || frame.scope != scope_) { status(header, 3); return; }
         if (mac != broadcast && !peers_.count(mac)) { status(header, 13); return; }
+        if (frame.function == acknowledged_topic_code) {
+            if (mac == broadcast || frame.payload.size() < 16) { status(header, 3); return; }
+            queue_topic(header, wire, frame, {mac});
+            return;
+        }
         submit(header, mac, wire, frame);
     }
-    void submit(uint8_t header, const Bytes &mac, const Bytes &wire, const RadioFrame &frame)
+    void submit(uint8_t header, const Bytes &mac, ByteView wire, const RadioFrame &frame)
     {
         if (request_code(frame.function) || response_code(frame.function)) {
             if (frame.payload.size() < 8) { status(header, 3); return; }
             if (pending_.size() >= 50) { status(header, 12); return; }
         }
-        if (!send(mac, wire, header)) { status(header, 12); return; }
-        if (request_code(frame.function) || response_code(frame.function)) track(mac, wire, frame);
+        if (queue_size() >= 50) {
+            ++tx_drops_;
+            status(header, 12);
+            return;
+        }
+        auto owned_wire = std::make_shared<const Bytes>(wire.begin(), wire.end());
+        if (!send(mac, owned_wire, header)) { status(header, 12); return; }
+        if (request_code(frame.function) || response_code(frame.function)) track(mac, owned_wire, frame);
     }
-    void track(const Bytes &mac, const Bytes &wire, const RadioFrame &frame)
+    void track(const Bytes &mac, const Wire &wire, const RadioFrame &frame)
     {
         Bytes id(frame.payload.begin(), frame.payload.begin() + 8);
         bool response = response_code(frame.function);
         pending_[exchange_key(mac, id, response)] = {mac, wire, id, response, now_ + 100, 1};
     }
-    bool forward(const Bytes &source, const Bytes &wire, bool advertisement)
+    bool forward(const Bytes &source, ByteView wire, bool advertisement)
     {
         Bytes value;
         if (routed_rx_) {
@@ -571,25 +801,97 @@ private:
         value.insert(value.end(), destination.begin(), destination.end());
         value.push_back(uint8_t(rssi_));
         number(value, wire.size(), 2);
-        value.insert(value.end(), wire.begin(), wire.end());
-        bool accepted = serial_message(routed_rx_ ? routed_property : stream_property, value);
+        bool accepted = serial_message(routed_rx_ ? routed_property : stream_property, value, wire);
         if (!accepted) ++rx_drops_;
         return accepted;
     }
-    bool serial_message(uint32_t property, const Bytes &value)
+    bool serial_message(uint32_t property, const Bytes &value, ByteView body = {})
     {
         Bytes message{0x80};
+        message.reserve(6 + value.size() + body.size());
         packed(message, 6);
         packed(message, property);
         message.insert(message.end(), value.begin(), value.end());
+        message.insert(message.end(), body.begin(), body.end());
         return serial_(message);
     }
     void acknowledge(const Bytes &source, const RadioFrame &frame)
     {
         if (frame.payload.size() != 8) return;
+        if (frame.function == topic_ack) {
+            auto it = topic_pending_.find(exchange_key(source, frame.payload, false));
+            if (it != topic_pending_.end() && it->second.attempts) topic_pending_.erase(it);
+            return;
+        }
         pending_.erase(exchange_key(source, frame.payload, frame.function == response_ack));
     }
-    void reliable_receive(const Bytes &source, const Bytes &wire, const RadioFrame &frame)
+    bool fresh_topic(ByteView id, const std::set<Bytes> &destinations) const
+    {
+        return std::none_of(destinations.begin(), destinations.end(), [&](const Bytes &mac) {
+            return topic_pending_.count(exchange_key(mac, id, false));
+        });
+    }
+    void receive_topic(const Bytes &source, ByteView wire, const RadioFrame &frame)
+    {
+        if (frame.payload.size() < 16) throw std::out_of_range("Topic sample header");
+        if (!learn_peer(source)) { ++rx_drops_; return; }
+        auto id = frame.payload.substr(0, 8);
+        Reader reader(frame.payload);
+        const auto session = uint32_t(reader.number(4, true));
+        const auto sequence = uint32_t(reader.number(4, true));
+        TopicSource stream{Reader(bytes_view(source)).number(6, true), reader.number(8, true), session};
+        if (accept_topic(stream, sequence, source, wire))
+            send(source, radio_frame(scope_, topic_ack, mac_, Bytes(id.begin(), id.end())));
+    }
+    bool accept_topic(const TopicSource &stream, uint32_t sequence, const Bytes &source, ByteView wire)
+    {
+        auto found = topic_windows_.find(stream);
+        if (found != topic_windows_.end() && found->second.contains(sequence)) return true;
+        if (found == topic_windows_.end() && topic_windows_.size() >= topic_window_limit) {
+            ++rx_drops_;
+            return false;
+        }
+        if (!forward(source, wire, false)) return false;
+        if (found == topic_windows_.end()) found = topic_windows_.try_emplace(stream).first;
+        found->second.record(sequence);
+        found->second.expires = now_ + topic_window_idle_ms;
+        if (next_topic_sweep_ == UINT64_MAX) next_topic_sweep_ = found->second.expires;
+        return true;
+    }
+    bool begin_topic_attempt(const Bytes &key)
+    {
+        if (key.empty()) return true;
+        auto it = topic_pending_.find(key);
+        if (it == topic_pending_.end()) return false;
+        auto &topic = it->second;
+        if (now_ >= topic.timing.expires) {
+            topic_pending_.erase(it);
+            ++tx_drops_;
+            return false;
+        }
+        ++topic.attempts;
+        topic.queued = false;
+        topic.due = std::min(now_ + topic.timing.interval, topic.timing.expires);
+        return true;
+    }
+    void retry_topics()
+    {
+        for (auto it = topic_pending_.begin(); it != topic_pending_.end();) {
+            auto &entry = it->second;
+            if (entry.due > now_) { ++it; continue; }
+            if (entry.queued || entry.attempts >= topic_attempt_limit || now_ >= entry.timing.expires) {
+                ++tx_drops_;
+                it = topic_pending_.erase(it);
+            } else if (!send(entry.mac, entry.wire, 0, it->first)) {
+                it = topic_pending_.erase(it);
+            } else {
+                entry.queued = true;
+                entry.due = std::min(now_ + entry.timing.interval, entry.timing.expires);
+                ++it;
+            }
+        }
+    }
+    void reliable_receive(const Bytes &source, ByteView wire, const RadioFrame &frame)
     {
         if (frame.payload.size() < 8) return;
         Bytes id(frame.payload.begin(), frame.payload.begin() + 8);
@@ -665,6 +967,7 @@ private:
     bool routed_rx_ = false;
     Bytes radio_destination_;
     bool async_radio_ = false, radio_inflight_ = false;
+    Wire radio_wire_;
     uint8_t radio_header_ = 0;
     std::optional<Fanout> fanout_;
     Fanout *radio_fanout_ = nullptr;
@@ -679,6 +982,9 @@ private:
     std::size_t cursor_ = 0;
     std::map<Bytes, Pending> pending_;
     std::map<Bytes, uint64_t> duplicates_;
+    std::map<Bytes, TopicPending> topic_pending_;
+    std::map<TopicSource, TopicWindow> topic_windows_;
+    uint64_t next_topic_sweep_ = UINT64_MAX;
     uint32_t tx_ok_ = 0, tx_failed_ = 0, rx_count_ = 0, tx_drops_ = 0, rx_drops_ = 0;
 };
 }

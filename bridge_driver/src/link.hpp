@@ -19,7 +19,7 @@ inline uint64_t milliseconds()
 }
 class Link {
 public:
-    std::function<void(uint32_t, const Bytes &)> property_received;
+    std::function<void(uint32_t, bridge::ByteView)> property_received;
     std::function<void(int)> watch;
     std::function<void(bool)> blocked;
     std::function<void(size_t, size_t)> pressure;
@@ -60,10 +60,12 @@ public:
     bool full() const { return queue_.size() >= queue_capacity; }
     using Completion = std::function<void(unsigned)>;
     void command(uint32_t command, uint32_t property, Bytes value = {}, Completion done = {},
-                 Bytes request_id = {}, uint64_t expires = 0)
+                 Bytes request_id = {}, uint64_t expires = 0, uint8_t retry_ms = 0)
     {
         if (full()) throw std::runtime_error("USB command queue full");
-        queue_.push_back({command, property, std::move(value), std::move(done), std::move(request_id), expires});
+        if (retry_ms) value.resize(value.size() + 5);
+        queue_.push_back({command, property, std::move(value), std::move(done), std::move(request_id),
+                          expires, retry_ms});
         check_pressure();
         if (is_open()) pump_output();
     }
@@ -142,34 +144,58 @@ private:
         fd_ = -1;
         throw std::runtime_error("Cannot configure " + path_);
     }
-    struct Command { uint32_t code, property; Bytes value; Completion done; Bytes request_id; uint64_t expires; };
+    struct Command {
+        uint32_t code, property;
+        Bytes value;
+        Completion done;
+        Bytes request_id;
+        uint64_t expires;
+        uint8_t retry_ms;
+    };
     Command active_{};
     void start()
     {
         active_ = std::move(queue_.front());
-        const auto &command = active_;
         queue_.pop_front();
         check_pressure();
         tid_ = tid_ % 15 + 1;
-        Bytes message{uint8_t(0x80 | tid_)};
-        bridge::packed(message, command.code);
-        bridge::packed(message, command.property);
-        message.insert(message.end(), command.value.begin(), command.value.end());
-        output_ = bridge::hdlc(message);
         started_ = false;
         waiting_ = true;
         deadline_ = milliseconds() + 2000;
+        if (!active_.retry_ms) encode_active();
     }
-    void flush()
+    void encode_active()
     {
-        if (output_.empty()) return;
-        if (!started_ && active_.expires && milliseconds() >= active_.expires) {
+        Bytes message{uint8_t(0x80 | tid_)};
+        bridge::packed(message, active_.code);
+        bridge::packed(message, active_.property);
+        output_ = bridge::hdlc(bridge::bytes_view(message), bridge::bytes_view(active_.value));
+    }
+    void encode_timed_topic(uint64_t now)
+    {
+        const auto remaining = std::min<uint64_t>(active_.expires - now, UINT32_MAX);
+        auto trailer = active_.value.end() - 5;
+        *trailer++ = active_.retry_ms;
+        for (unsigned i = 0; i < 4; ++i) *trailer++ = uint8_t(remaining >> (8 * i));
+        encode_active();
+    }
+    bool prepare_write()
+    {
+        if (started_ || !waiting_ || !active_.expires) return !output_.empty();
+        const auto now = milliseconds();
+        if (now >= active_.expires) {
             output_.clear();
             if (active_.done) active_.done(12);
             waiting_ = false;
             if (blocked) blocked(false);
-            return;
+            return false;
         }
+        if (active_.retry_ms) encode_timed_topic(now);
+        return !output_.empty();
+    }
+    void flush()
+    {
+        if (!prepare_write()) return;
         auto count = write(fd_, output_.data(), output_.size());
         if (count > 0) {
             started_ = true;
@@ -184,7 +210,7 @@ private:
             auto header = reader.number(1);
             auto command = bridge::unpack(reader);
             auto property = bridge::unpack(reader);
-            auto value = reader.take(reader.remaining());
+            auto value = reader.take_view(reader.remaining());
             if (header == 0x80 && command == 6) dispatch(property, value);
             if (header == (0x80u | tid_) && waiting_)
                 complete(command, property, value);
@@ -192,13 +218,13 @@ private:
             throw std::runtime_error("Malformed Spinel response");
         }
     }
-    bool matches(uint32_t command, uint32_t property, const Bytes &value) const
+    bool matches(uint32_t command, uint32_t property, bridge::ByteView value) const
     {
         auto expected = active_.code < 4 ? 6u : active_.code + 3;
         return command == expected && property == active_.property &&
-               (active_.code < 4 || value == active_.value);
+               (active_.code < 4 || value == bridge::bytes_view(active_.value));
     }
-    void complete(uint32_t command, uint32_t property, const Bytes &value)
+    void complete(uint32_t command, uint32_t property, bridge::ByteView value)
     {
         if (command == 6 && property == 0) {
             bridge::Reader reader(value);
@@ -214,11 +240,11 @@ private:
         }
         waiting_ = false;
     }
-    void notify_get(uint32_t property, const Bytes &value)
+    void notify_get(uint32_t property, bridge::ByteView value)
     {
         if (active_.code == 2 && active_.done && property_received) property_received(property, value);
     }
-    void dispatch(uint32_t property, const Bytes &value)
+    void dispatch(uint32_t property, bridge::ByteView value)
     {
             if (property_received) property_received(property, value);
             if (property == 0 && !value.empty() && value[0])

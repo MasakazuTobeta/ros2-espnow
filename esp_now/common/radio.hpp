@@ -17,6 +17,8 @@ constexpr uint32_t selected_property = 2000008;
 constexpr uint32_t routes_property = 2000009;
 constexpr uint32_t expired_property = 2000010;
 constexpr uint32_t rate_property = 2000012;
+constexpr uint32_t transport_peers_property = 2000013;
+constexpr std::size_t ipv4_endpoint_size = 6, transport_peer_page_size = 128;
 inline constexpr std::array<uint32_t, 11> phy_rates_kbps{
     250, 500, 1000, 2000, 5500, 6000, 9000, 11000, 12000, 18000, 24000};
 inline bool valid_phy_rate(uint64_t rate)
@@ -38,9 +40,14 @@ bool change_phy_rate(const std::set<Bytes> &peers, uint32_t previous, uint32_t n
     return true;
 }
 constexpr std::size_t duplicate_capacity = 128;
+constexpr std::size_t radio_frame_limit = 1470;
+constexpr uint16_t native_peer_capacity = 19;
 
 constexpr uint16_t advertisement_code = 0x101;
 constexpr uint16_t topic_code = 0x201;
+constexpr uint8_t routed_encoding_version = 3;
+constexpr uint16_t acknowledged_topic_code = 0x202;
+constexpr uint8_t default_topic_retry_ms = 10;
 constexpr uint16_t service_request = 0x301;
 constexpr uint16_t service_response = 0x302;
 constexpr uint16_t send_goal_request = 0x401;
@@ -53,39 +60,60 @@ constexpr uint16_t feedback_code = 0x410;
 constexpr uint16_t status_code = 0x411;
 constexpr uint16_t request_ack = 0x501;
 constexpr uint16_t response_ack = 0x502;
+constexpr uint16_t topic_ack = 0x503;
 
 struct RadioFrame {
     uint16_t scope;
     uint16_t function;
     Bytes source;
-    Bytes payload;
+    ByteView payload;
 };
+
+constexpr std::size_t radio_envelope_size = 14;
+
+// Payload views must remain valid while the output buffer grows.
+inline void append_radio_frame(Bytes &out, uint16_t scope, uint16_t function,
+                               const Bytes &mac, ByteView prefix, ByteView body)
+{
+    const auto offset = out.size();
+    const auto payload_size = prefix.size() + body.size();
+    out.reserve(offset + radio_envelope_size + payload_size);
+    number(out, scope, 2, true);
+    number(out, function, 2, true);
+    out.insert(out.end(), mac.begin(), mac.end());
+    number(out, payload_size, 2, true);
+    out.insert(out.end(), prefix.begin(), prefix.end());
+    out.insert(out.end(), body.begin(), body.end());
+    number(out, crc(bytes_view(out).substr(offset)), 2, true);
+}
 
 inline Bytes radio_frame(uint16_t scope, uint16_t function, const Bytes &mac, const Bytes &payload)
 {
     Bytes out;
-    number(out, scope, 2, true);
-    number(out, function, 2, true);
-    out.insert(out.end(), mac.begin(), mac.end());
-    number(out, payload.size(), 2, true);
-    out.insert(out.end(), payload.begin(), payload.end());
-    number(out, crc(out), 2, true);
+    append_radio_frame(out, scope, function, mac, {}, bytes_view(payload));
     return out;
 }
 
-inline RadioFrame parse_radio(const Bytes &wire)
+// The payload view lives as long as the wire's storage.
+inline RadioFrame parse_radio(ByteView wire)
 {
     Reader reader(wire);
     RadioFrame frame{uint16_t(reader.number(2, true)), uint16_t(reader.number(2, true)),
                      reader.take(6), {}};
     auto size = reader.number(2, true);
-    frame.payload = reader.take(size);
+    frame.payload = reader.take_view(size);
     if (reader.remaining() != 2) throw std::out_of_range("Radio length");
     auto checksum = reader.number(2, true);
-    if (checksum != crc(Bytes(wire.begin(), wire.end() - 2)))
+    if (checksum != crc(wire.substr(0, wire.size() - 2)))
         throw std::out_of_range("Radio CRC");
     return frame;
 }
+
+inline RadioFrame parse_radio(const Bytes &wire)
+{
+    return parse_radio(bytes_view(wire));
+}
+RadioFrame parse_radio(Bytes &&wire) = delete;
 
 inline bool initial_request(uint16_t code)
 {
@@ -101,14 +129,22 @@ inline bool response_code(uint16_t code)
 }
 inline bool ack_code(uint16_t code)
 {
-    return code == request_ack || code == response_ack;
+    return code == request_ack || code == response_ack || code == topic_ack;
 }
-inline Bytes exchange_key(const Bytes &mac, const Bytes &id, bool response)
+inline bool topic_data_code(uint16_t code)
+{
+    return code == topic_code || code == acknowledged_topic_code;
+}
+inline Bytes exchange_key(const Bytes &mac, ByteView id, bool response)
 {
     Bytes key = mac;
     key.insert(key.end(), id.begin(), id.end());
     key.push_back(response);
     return key;
+}
+inline Bytes exchange_key(const Bytes &mac, const Bytes &id, bool response)
+{
+    return exchange_key(mac, bytes_view(id), response);
 }
 
 }

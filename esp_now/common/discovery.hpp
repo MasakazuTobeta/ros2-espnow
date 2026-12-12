@@ -64,7 +64,7 @@ inline void descriptor_group(std::set<Endpoint> &result, const cJSON *root, cons
     }
 }
 
-inline std::set<Endpoint> parse_descriptors(const Bytes &bytes)
+inline std::set<Endpoint> parse_descriptors(ByteView bytes)
 {
     std::string text(bytes.begin(), bytes.end());
     if (text.find('\0') != std::string::npos) throw std::out_of_range("Advertisement NUL");

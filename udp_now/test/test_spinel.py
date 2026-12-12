@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import serial
@@ -205,7 +206,7 @@ def test_readback_and_timeout():
         a, b = pair
         mac_a, mac_b = configure(pair)
         info = a.command(2, 2000000)
-        assert info[2][2:8] == mac_a
+        assert struct.unpack('<H6sHH', info[2]) == (1, mac_a, 1470, 19)
         assert a.command(2, 2000001)[2] == mac_b
         # Reject a host request with the wrong scope before radio submission.
         frame = radio(0x301, mac_a, b'12345678' + bytes(8), scope=456)
@@ -294,3 +295,158 @@ def test_bounded_advertisement_load_with_three_udp_peers():
     macs = [bytes((2, 0, 0, 0, 0, index)) for index in range(1, 4)]
     with hosts(count=3) as network:
         check_bounded_advertisement_load(network, macs)
+
+
+def assert_udp_frame(sock, frame):
+    sock.settimeout(1)
+    assert sock.recv(2048) == frame
+
+
+def assert_udp_silent(sock):
+    sock.settimeout(0.08)
+    with pytest.raises(TimeoutError):
+        sock.recv(2048)
+
+
+def live_peer_endpoint(sock):
+    return '127.0.0.1:' + str(sock.getsockname()[1])
+
+
+def endpoint_bytes(sock):
+    address, port = sock.getsockname()
+    return socket.inet_aton(address) + struct.pack('>H', port)
+
+
+def edit_live_peer(host, operation, sock, status=0):
+    assert host.command(3, 2000013, bytes([operation]) + endpoint_bytes(sock)) == (6, 0, bytes([status]))
+
+
+def send_sequence(sock, frames, destination):
+    for frame in frames:
+        sock.sendto(frame, destination)
+        time.sleep(0.01)
+
+
+def edit_during_traffic(host, peers, local_address, retained_mac, removed_mac, routes):
+    retained, removed, added = peers
+    ids = [struct.pack(">II", 1, i) for i in range(25)]
+    frames = [radio(0x202, retained_mac, sample_id + bytes(8)) for sample_id in ids]
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        sending = executor.submit(send_sequence, retained, frames, local_address)
+        first = host.event(2000006)
+        edit_live_peer(host, 1, added)
+        edit_live_peer(host, 2, removed)
+        assert host.event(2000010) == routes[removed_mac] + removed_mac
+        assert not sending.done()
+        samples = [first] + [host.event(2000006) for _ in frames[1:]]
+        sending.result()
+    assert [sample[19:] for sample in samples] == frames
+    assert all(sample[:4] == routes[retained_mac] for sample in samples)
+    for sample_id in ids:
+        assert_udp_frame(retained, radio(0x503, bytes((2, 0, 0, 0, 0, 1)), sample_id))
+
+
+def finish_exchange_after_peer_edits(host, retained, other, local_address, operation):
+    local = bytes((2, 0, 0, 0, 0, 1))
+    remote = bytes((2, 0, 0, 0, 0, 2))
+    request_id = struct.pack('>II', 2, operation)
+    request = radio(operation, local, request_id + bytes(8))
+    assert host.send(remote, request) == (6, 0, b'\x00')
+    assert_udp_frame(retained, request)
+    edit_live_peer(host, 1, other)
+    edit_live_peer(host, 2, other)
+    # Leave the first request unacknowledged so the pending exchange must
+    # survive both edits and retry to the retained endpoint.
+    assert_udp_frame(retained, request)
+    retained.sendto(radio(0x501, remote, request_id), local_address)
+    reply = radio(operation + 1, remote, request_id + b'result')
+    retained.sendto(reply, local_address)
+    assert host.event(2000006)[19:] == reply
+    assert_udp_frame(retained, radio(0x502, local, request_id))
+
+
+def exercise_live_edit(host, peers, local_address):
+    retained, removed, added = peers
+    mac_local, mac_retained, mac_removed, mac_added = [
+        bytes((2, 0, 0, 0, 0, index)) for index in range(1, 5)]
+    assert host.command(3, 2000007, struct.pack('<IB', 5000, 1))[:2] == (6, 2000007)
+    assert host.command(3, 2000002, struct.pack('<BBH', 0, 3, 123))[:2] == (6, 2000002)
+    advertisement = b'{"topics":[],"services":[],"actions":[]}'
+    for sock, mac in ((retained, mac_retained), (removed, mac_removed)):
+        sock.sendto(radio(0x101, mac, advertisement), local_address)
+    retained_route = host.event(2000006)
+    removed_route = host.event(2000006)
+    routes = {info[4:10]: info[:4] for info in (retained_route, removed_route)}
+    assert set(routes) == {mac_retained, mac_removed}
+
+    edit_live_peer(host, 3, added, status=3)
+    broadcast = radio(0x201, mac_local, b'after-invalid-config')
+    assert host.send(bytes([255]) * 6, broadcast) == (6, 0, b'\x00')
+    assert_udp_frame(retained, broadcast)
+    assert_udp_frame(removed, broadcast)
+    assert_udp_silent(added)
+
+    edit_during_traffic(host, peers, local_address, mac_retained, mac_removed, routes)
+
+    unicast = radio(0x201, mac_local, b'retained-without-rediscovery')
+    assert host.send(mac_retained, unicast) == (6, 0, b'\x00')
+    assert_udp_frame(retained, unicast)
+    assert host.send(mac_removed, unicast) == (6, 0, b'\x0d')
+
+    removed.sendto(radio(0x101, mac_removed, advertisement), local_address)
+    retained.sendto(radio(0x101, mac_retained, advertisement), local_address)
+    added.sendto(radio(0x101, mac_added, advertisement), local_address)
+    received = [host.event(2000006) for _ in range(2)]
+    assert {info[4:10] for info in received} == {mac_retained, mac_added}
+    assert next(info[:4] for info in received if info[4:10] == mac_retained) == routes[mac_retained]
+    assert host.send(mac_added, unicast) == (6, 0, b'\x00')
+    assert_udp_frame(added, unicast)
+    assert host.send(bytes([255]) * 6, broadcast) == (6, 0, b'\x00')
+    for peer in (retained, added):
+        assert_udp_frame(peer, broadcast)
+    assert_udp_silent(removed)
+    edit_live_peer(host, 2, retained)
+    edit_live_peer(host, 2, added)
+    assert {host.event(2000010)[4:] for _ in range(2)} == {mac_retained, mac_added}
+    assert host.send(bytes([255]) * 6, broadcast) == (6, 0, b'\x00')
+    assert_udp_silent(retained)
+    assert_udp_silent(added)
+
+    transport_peers = 2000013
+    retained_endpoint = endpoint_bytes(retained)
+    added_endpoint = endpoint_bytes(added)
+    for endpoint in (retained_endpoint, added_endpoint, retained_endpoint):
+        assert host.command(3, transport_peers, b'\x01' + endpoint) == (6, 0, b'\x00')
+    _, prop, page = host.command(2, transport_peers)
+    assert prop == transport_peers and page[4:] == struct.pack('<I', 2) + retained_endpoint + added_endpoint
+    retained.sendto(radio(0x101, mac_retained, advertisement), local_address)
+    restored_route = host.event(2000006)[:4]
+    assert restored_route != routes[mac_retained]
+    assert host.command(3, transport_peers, b'\x02' + added_endpoint) == (6, 0, b'\x00')
+    assert host.command(2, transport_peers, page[:4] + bytes(4)) == (6, 0, b'\x0c')
+    assert host.send(mac_retained, unicast) == (6, 0, b'\x00')
+    assert_udp_frame(retained, unicast)
+    assert_udp_silent(added)
+    for operation in (0x301, 0x401, 0x403, 0x405):
+        finish_exchange_after_peer_edits(host, retained, added, local_address, operation)
+
+
+def test_edit_udp_peers_keeps_existing_pty_and_routes(tmp_path):
+    with contextlib.ExitStack() as stack:
+        local, *peers = [stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                         for _ in range(4)]
+        for sock in (local, *peers):
+            sock.bind(('127.0.0.1', 0))
+        local_address = local.getsockname()
+        settings = ('protocol: spinel\nmac: "02:00:00:00:00:01"\n'
+                    f'bind: "{live_peer_endpoint(local)}"\n')
+        local.close()
+        config = tmp_path / 'live.yaml'
+        config.write_text(settings + 'peers: ' + json.dumps([live_peer_endpoint(p) for p in peers[:2]]) + '\n')
+        process = subprocess.Popen([os.environ['UDP_NOW_BINARY'], str(config)],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        stack.callback(stop, process)
+        assert select.select([process.stdout], [], [], 3)[0]
+        host = Host(process.stdout.readline().strip())
+        stack.callback(host.port.close)
+        exercise_live_edit(host, peers, local_address)
