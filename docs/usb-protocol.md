@@ -8,7 +8,7 @@ Use Spinel over HDLC-Lite on the USB serial byte stream. Use the Spinel header (
 
 The host uses TIDs 1 through 15 with one outstanding request at a time. Replies echo the TID. TID 0 carries unsolicited notifications, including while a request is outstanding. Both sides serialize writes at frame boundaries. A single host reader dispatches notifications and replies.
 
-The ESP32 serial output queue is bounded to 32 frames. Reserve one slot for
+ESP32 and UDP-NOW share a 32-frame Spinel serial output queue. Reserve one slot for
 the single outstanding transaction's nonzero-TID reply, so unsolicited receive
 traffic cannot consume its storage. Finish a partially written frame, then send
 the transaction reply before queued notifications. Preserve notification FIFO
@@ -17,7 +17,6 @@ reliable radio admission must continue withholding ACK when forwarding fails.
 Test notification saturation followed by a control reply, partial writes and
 recovery after draining. This changes queue admission only, with no wire-format
 or host timeout changes.
-UDP-NOW applies the same reservation to its 50-frame serial queue in Spinel mode.
 
 A host-requested radio send may wait in the ESP queue for at most 500 ms. If it
 has not started, remove it and its queued retries and return LAST_STATUS(BUSY).
@@ -41,12 +40,22 @@ Use standard Spinel property commands and value encoding. The IDs below are prov
 | ESPNOW_STATS | 2000003 | GET → IS | Channel (u8), TX and RX queue depths (u16 each), then five u32 counters since boot: TX successes, TX failures, RX frames, TX drops and RX drops. |
 | ESPNOW_STREAM | 2000004 | SET for TX, unsolicited IS for RX | TX carries destination MAC, byte length (u16) and datagram. RX carries actual source MAC, destination MAC, RSSI (i8), byte length (u16) and datagram. |
 | ESPNOW_ACK_TIMEOUT | 2000005 | Unsolicited IS | Destination MAC, original bridge request ID (8 bytes unchanged), request/response kind (u8). |
-| ESPNOW_ROUTED_STREAM | 2000006 | GET, SET, unsolicited IS | GET returns encoding version (u8, 2). TX: ESP-issued handle (u32; zero requests discovery), datagram length (u16), radio datagram. Routed RX: source handle (u32), then the legacy STREAM RX fields. |
+| ESPNOW_ROUTED_STREAM | 2000006 | GET, SET, unsolicited IS | GET returns encoding version (u8, 3). TX: ESP-issued handle (u32; zero requests discovery), datagram length (u16), radio datagram. Routed RX: source handle (u32), then the legacy STREAM RX fields. |
 | ESPNOW_DISCOVERY_CONFIG | 2000007 | GET, SET | Advertisement lease (positive u32 milliseconds), routed-RX notifications (bool). The driver installs this after route purge. |
 | ESPNOW_ROUTE_SELECTED | 2000008 | Unsolicited IS | Request ID (8 bytes), selected MAC, issued handle (u32), operation (u16). Emitted before admitting a newly routed Service or SendGoal transmission. |
 | ESPNOW_ROUTES | 2000009 | GET → IS, empty SET | GET request: kind (u8), name hash (u32 BE), type hash (u32 BE). Reply: count (u8), then MAC, issued handle (u32), remaining route lease (u32 ms) per recipient. Empty SET purges learned routes, contexts and unicast peers, preserving RX encoding and local advertisements. |
 | ESPNOW_ROUTE_EXPIRED | 2000010 | Unsolicited IS | Invalidated handle (u32), peer MAC. Removes only that generation from Linux's read-only context cache. |
 | ESPNOW_PHY_RATE | 2000012 | GET, SET | Common broadcast/unicast PHY policy in integer kbps (u32 LE), default 1000. Accept 250, 500, 1000, 2000, 5500, 6000, 9000, 11000, 12000, 18000 or 24000. |
+
+The optional transport peer property `2000013` uses six-byte endpoints: four
+IPv4 octets followed by a big-endian port. A GET with an empty payload starts
+a listing. The reply contains the list revision (u32 LE), total endpoints
+(u32 LE), and up to 128 endpoints. Subsequent GET requests carry the revision
+and endpoint offset (both u32 LE). A revision mismatch returns BUSY.
+SET carries a one-byte operation (1 add, 2 remove) followed by one endpoint
+and returns LAST_STATUS. Adding an existing endpoint or removing an absent
+endpoint succeeds. Without this optional capability, both commands return
+UNIMPLEMENTED.
 
 The rate property selects LR at 250/500 kbps, 802.11b long-preamble rates at
 1000/2000/5500/11000, and 802.11g at the remaining rates. Native firmware enables
@@ -66,15 +75,15 @@ UDP-NOW validates/stores the same policy without simulating modulation or airtim
 Common rate control requires updated host and firmware/emulator. The earlier
 unicast-only experiment used property 2000011; it is now rejected. The new ID
 prevents old firmware from acknowledging a policy that leaves broadcast unchanged.
-The radio datagram and routed encoding remain unchanged.
+The receive layout is unchanged.
 
 The driver submits each Topic once, with handle zero. The ESP resolves the Topic
 name/type hashes against its own learned subscription table and shares one
 immutable datagram across destination queue entries. No matching subscription
 means a successful no-op. Validate the frame and reserve capacity for every
 recipient before enqueueing any transmission. Count queue capacity per recipient,
-not per USB command. Reject congestion atomically with BUSY. One fixed shared
-frame slot matches the single outstanding USB transaction.
+not per USB command. Reject congestion atomically with BUSY. Acknowledged
+Topics retain the same immutable datagram for each recipient's pending retries.
 
 A new Service request or SendGoal also uses handle zero. The ESP selects the
 unique live matching server, rejects zero/multiple matches, and sends
@@ -89,12 +98,21 @@ Every Topic recipient keeps the existing 500 ms queue-start deadline. Due
 advertisements and ACKs retain priority between unicasts. Complete the single USB
 transaction after every recipient finishes or expires: OK if all succeed,
 FAILURE if a local send fails, or BUSY if any queued recipient expires. BUSY takes
-precedence. Some recipients may already have received a failed batch; never
-replay it automatically. USB completion is not an application Topic ACK.
+precedence. The driver does not replay the full batch. The ESP handles
+[Topic ACKs and retries](discovery.md#topic-data) per recipient after the
+initial attempts.
 
-Upgrade the C++ driver, ESP firmware and UDP-NOW together for routed encoding 2.
+For a finite-lifespan acknowledged Topic, append the one-byte retry interval
+and the four-byte remaining lifespan in milliseconds, little-endian, after the
+routed datagram. The datagram length excludes the trailer. The driver encodes
+the remaining lifetime immediately before the first USB write. The ESP starts
+that budget when it accepts the command and skips expired queued attempts.
+This extension needs an updated sender-side driver and ESP or UDP-NOW.
+
+Upgrade the C++ driver, ESP firmware and UDP-NOW together for routed encoding 3.
 The driver refuses forwarding with older routed encodings and never falls back
-to Linux MAC selection. INFO and the radio datagram format remain unchanged.
+to Linux MAC selection. The acknowledged Topic datagram requires firmware and
+drivers that support its new function code at both ends.
 Legacy STREAM remains available for older hosts and explicit low-level tests.
 The legacy PEERS purge resets routed-RX mode for old hosts. The current driver
 uses ROUTES purge, which preserves encoding so discovery can resume autonomously.

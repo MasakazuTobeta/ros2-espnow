@@ -2,6 +2,7 @@
 #include "serial_events.hpp"
 #include "rpc_events.hpp"
 #include "boot_tool.hpp"
+#include "transport_peers.hpp"
 #include <std_srvs/srv/set_bool.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <filesystem>
@@ -119,29 +120,12 @@ public:
             last_error_ = "Cannot open configured serial port";
         }
         setup_usb_services();
+        transport_peers_ = std::make_unique<TransportPeers>(*this, link_, [this]() {
+            return !offline_ && !paused_ && link_.is_open() && !link_.mac.empty();
+        });
         setup_radio_rate();
-        link_.ready = [this]() {
-            last_mac_ = link_.mac;
-            profile_version_ = link_.profile_version;
-            radio_payload_limit_ = link_.radio_payload_limit;
-            peer_limit_ = link_.peer_limit;
-            synchronized_ = false;
-            routed_supported_ = false;
-            views_.clear();
-            purge_routes();
-            link_.command(2, bridge::routed_property, {}, [this](unsigned status) {
-                if (status) routed_supported_ = false;
-            });
-            Bytes discovery;
-            bridge::number(discovery, uint32_t(discovery_timeout_), 4);
-            discovery.push_back(1);
-            link_.command(3, bridge::discovery_property, discovery, [this](unsigned status) {
-                if (status) RCLCPP_ERROR(get_logger(), "ESP discovery configuration rejected; upgrade firmware");
-            });
-            configuration_.clear();
-            reset_radio_rate();
-        };
-        link_.property_received = [this](uint32_t property, const Bytes &value) { property_received(property, value); };
+        link_.ready = [this]() { synchronize_link(); };
+        link_.property_received = [this](uint32_t property, bridge::ByteView value) { property_received(property, value); };
         link_.pressure = [this](size_t used, size_t capacity) {
             RCLCPP_WARN(get_logger(), "USB send queue occupancy high (%zu/%zu commands)", used, capacity);
         };
@@ -155,6 +139,29 @@ public:
         setup_maintenance_timer();
     }
 private:
+    void synchronize_link()
+    {
+        last_mac_ = link_.mac;
+        profile_version_ = link_.profile_version;
+        radio_payload_limit_ = link_.radio_payload_limit;
+        peer_limit_ = link_.peer_limit;
+        synchronized_ = false;
+        routed_supported_ = false;
+        views_.clear();
+        purge_routes();
+        link_.command(2, bridge::routed_property, {}, [this](unsigned status) {
+            if (status) routed_supported_ = false;
+        });
+        Bytes discovery;
+        bridge::number(discovery, uint32_t(discovery_timeout_), 4);
+        discovery.push_back(1);
+        link_.command(3, bridge::discovery_property, discovery, [this](unsigned status) {
+            if (status) RCLCPP_ERROR(get_logger(), "ESP discovery configuration rejected; upgrade firmware");
+        });
+        configuration_.clear();
+        reset_radio_rate();
+    }
+
     void setup_radio_rate()
     {
         rcl_interfaces::msg::ParameterDescriptor descriptor;
@@ -426,18 +433,20 @@ private:
     }
     rclcpp::GenericSubscription::SharedPtr filtered_subscription(
         const std::string &name, const std::string &type, const rclcpp::QoS &quality,
-        std::function<void(std::shared_ptr<rclcpp::SerializedMessage>)> callback)
+        std::function<void(const rclcpp::SerializedMessage &, const rclcpp::MessageInfo &)> callback)
     {
         auto library = rclcpp::get_typesupport_library(type, "rosidl_typesupport_cpp");
+        auto unused = [](std::shared_ptr<rclcpp::SerializedMessage>) {};
 #if RCLCPP_VERSION_MAJOR >= 28
         rclcpp::AnySubscriptionCallback<rclcpp::SerializedMessage> dispatch;
-        dispatch.set(callback);
+        dispatch.set(unused);
 #else
-        auto dispatch = callback;
+        auto dispatch = unused;
 #endif
         auto sub = std::make_shared<FilteredSubscription>(
             get_node_base_interface().get(), library, name, type, quality, dispatch,
             rclcpp::SubscriptionOptions());
+        sub->accepted = std::move(callback);
         sub->reject = [this](const rclcpp::MessageInfo &info) {
             for (const auto &topic : topics_) {
                 if (!topic->publisher) continue;
@@ -465,15 +474,18 @@ private:
             item->rx |= text == "rx";
             item->tx |= text == "tx";
         }
-        const auto quality = config::qos(entry);
+        const auto quality = config::qos(entry, "qos", true);
+        const auto &duration = quality.get_rmw_qos_profile().lifespan;
+        const uint32_t lifespan = duration.sec * 1000 + duration.nsec / 1000000;
         if (item->rx) item->publisher = create_generic_publisher(item->name, item->type, quality);
         if (item->tx) {
             item->subscription = filtered_subscription(item->name, item->type, quality,
-                [this, weak = std::weak_ptr<Topic>(item)](std::shared_ptr<rclcpp::SerializedMessage> message) {
+                [this, weak = std::weak_ptr<Topic>(item), lifespan](
+                    const rclcpp::SerializedMessage &message, const rclcpp::MessageInfo &info) {
                     auto item = weak.lock();
                     if (!item) return;
                     ++tx_topic_messages_;
-                    send_stream(bridge::topic_code, item->name_hash, item->type_hash, *message);
+                    send_topic(*item, message, lifespan, info.get_rmw_message_info().source_timestamp);
                 });
         }
         topics_.push_back(item);
@@ -663,40 +675,56 @@ private:
         synchronized_ = true;
         last_error_.clear();
     }
-    bool send(const Bytes &mac, uint16_t operation, const Bytes &body,
-              const Bytes &request_id = {}, uint64_t deadline = 0)
+    bool send_payload(const Bytes &mac, uint16_t operation, bridge::ByteView prefix,
+                      bridge::ByteView body, const Bytes &request_id = {}, uint64_t deadline = 0,
+                      uint8_t retry_ms = 0)
     {
-        auto frame = radio_bytes(operation, body);
-        if (frame.empty()) return false;
-        if (operation == bridge::topic_code || (mac.empty() && bridge::initial_request(operation)))
-            return enqueue_routed(0, frame, request_id, deadline);
+        if (paused_ || link_.mac.empty() || rate_applied_ != get_parameter("phy_rate_kbps").as_int())
+            return false;
+        const auto size = bridge::radio_envelope_size + prefix.size() + body.size();
+        if (size > bridge::radio_frame_limit) {
+            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+                "Oversized frame (%zu bytes, limit %zu)", size, bridge::radio_frame_limit);
+            return false;
+        }
+        if (bridge::topic_data_code(operation) || (mac.empty() && bridge::initial_request(operation)))
+            return enqueue_routed(0, operation, size, prefix, body, request_id, deadline, retry_ms);
         auto view = views_.find(mac);
         return view != views_.end() && view->second.handle &&
-               enqueue_routed(view->second.handle, frame, request_id, deadline);
-    }
-    Bytes radio_bytes(uint16_t operation, const Bytes &body)
-    {
-        if (paused_ || link_.mac.empty() || rate_applied_ != get_parameter("phy_rate_kbps").as_int()) return {};
-        auto frame = bridge::radio_frame(scope_, operation, link_.mac, body);
-        if (frame.size() > 1470) {
-            RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
-                "Oversized frame (%zu bytes, limit 1470)", frame.size());
-            return {};
-        }
-        return frame;
+               enqueue_routed(view->second.handle, operation, size, prefix, body, request_id, deadline);
     }
     bool send_stream(uint16_t operation, uint32_t name, uint32_t type,
-                     const rclcpp::SerializedMessage &message, const Bytes &peer = {})
+                     const rclcpp::SerializedMessage &message, const Bytes &peer = {},
+                     uint64_t deadline = 0, uint8_t retry_ms = 0)
     {
         const auto &raw = message.get_rcl_serialized_message();
-        Bytes body;
-        body.reserve(8 + raw.buffer_length);
-        bridge::number(body, name, 4, true);
-        bridge::number(body, type, 4, true);
-        body.insert(body.end(), raw.buffer, raw.buffer + raw.buffer_length);
-        return send(peer, operation, body);
+        auto prefix = operation == bridge::acknowledged_topic_code ? next_id() : Bytes{};
+        prefix.reserve(prefix.size() + 8);
+        bridge::number(prefix, name, 4, true);
+        bridge::number(prefix, type, 4, true);
+        return send_payload(peer, operation, bridge::bytes_view(prefix),
+                            {raw.buffer, raw.buffer_length}, {}, deadline, retry_ms);
     }
-    bool enqueue_routed(uint32_t handle, const Bytes &frame, const Bytes &request_id = {}, uint64_t deadline = 0)
+    void send_topic(const Topic &topic, const rclcpp::SerializedMessage &message,
+                    uint32_t lifespan, int64_t source_ns)
+    {
+        uint64_t deadline = 0;
+        uint8_t retry_ms = 0;
+        if (lifespan) {
+            const auto wall_now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            const auto age = source_ns > 0 && source_ns < wall_now
+                ? (uint64_t(wall_now - source_ns) + 999999) / 1000000 : 0;
+            if (age >= lifespan) return;
+            deadline = milliseconds() + lifespan - age;
+            retry_ms = std::clamp<uint32_t>(lifespan / 4, 1, bridge::default_topic_retry_ms);
+        }
+        send_stream(bridge::acknowledged_topic_code, topic.name_hash, topic.type_hash,
+                    message, {}, deadline, retry_ms);
+    }
+    bool enqueue_routed(uint32_t handle, uint16_t operation, size_t size, bridge::ByteView prefix,
+                        bridge::ByteView body, const Bytes &request_id, uint64_t deadline,
+                        uint8_t retry_ms = 0)
     {
         if (!routed_supported_) {
             RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
@@ -708,14 +736,15 @@ private:
             return false;
         }
         Bytes value;
+        value.reserve(6 + size);
         bridge::number(value, handle, 4);
-        bridge::number(value, frame.size(), 2);
-        value.insert(value.end(), frame.begin(), frame.end());
+        bridge::number(value, size, 2);
+        bridge::append_radio_frame(value, scope_, operation, link_.mac, prefix, body);
         link_.command(3, bridge::routed_property, std::move(value), [this](unsigned status) {
             if (status)
                 RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
                     "Radio submission failed (status %u)", status);
-        }, request_id, deadline);
+        }, request_id, deadline, retry_ms);
         return true;
     }
     void advertise_received(const bridge::RadioFrame &frame)
@@ -753,17 +782,21 @@ private:
             else ++it;
         }
     }
-    void property_received(uint32_t property, const Bytes &value)
+    void property_received(uint32_t property, bridge::ByteView value)
     {
         try {
             if (property == bridge::routed_property && value.size() == 1) {
-                routed_supported_ = value.front() == 2;
+                routed_supported_ = value.front() == bridge::routed_encoding_version;
+                if (!routed_supported_)
+                    RCLCPP_ERROR(get_logger(), "Routed encoding %u is unsupported (expected %u)",
+                        unsigned(value.front()), unsigned(bridge::routed_encoding_version));
             } else if (property == bridge::routed_property) {
                 bridge::Reader reader(value);
                 auto handle = reader.number(4);
                 receive_routed(reader, handle);
             } else if (property == bridge::selected_property) selected(value);
             else if (property == bridge::expired_property) context_expired(value);
+            else if (property == bridge::transport_peers_property) transport_peers_->received(value);
         } catch (const std::exception &error) {
             RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
                 "Discarding invalid NCP notification: %s", error.what());
@@ -775,7 +808,7 @@ private:
         view.handle = handle;
         view.expires = milliseconds() + discovery_timeout_;
     }
-    void selected(const Bytes &value)
+    void selected(bridge::ByteView value)
     {
         bridge::Reader reader(value);
         auto id = reader.take(8);
@@ -794,7 +827,7 @@ private:
         if (operation == bridge::send_goal_request)
             goals_.at(goal_key(call.rpc->name_hash, call.rpc->type_hash, call.goal)).mac = mac;
     }
-    void context_expired(const Bytes &value)
+    void context_expired(bridge::ByteView value)
     {
         bridge::Reader reader(value);
         auto handle = reader.number(4);
@@ -812,8 +845,8 @@ private:
     {
         if (!synchronized_ || !routed_supported_ || !handle) return;
         auto source = reader.take(6);
-        reader.take(7);
-        auto frame = bridge::parse_radio(reader.take(reader.number(2)));
+        reader.take_view(7);
+        auto frame = bridge::parse_radio(reader.take_view(reader.number(2)));
         if (link_.mac.empty() || frame.scope != scope_ || source != frame.source) return;
         observe_peer(source, handle);
         dispatch_frame(frame);
@@ -825,6 +858,7 @@ private:
             advertise_received(frame);
             return;
         case bridge::topic_code:
+        case bridge::acknowledged_topic_code:
         case bridge::feedback_code:
         case bridge::status_code:
             stream_received(frame);
@@ -837,15 +871,16 @@ private:
     void stream_received(const bridge::RadioFrame &frame)
     {
         bridge::Reader reader(frame.payload);
+        if (frame.function == bridge::acknowledged_topic_code) reader.take_view(8);
         auto name = reader.number(4, true);
         auto type = reader.number(4, true);
-        auto body = reader.take(reader.remaining());
+        auto body = reader.take_view(reader.remaining());
         rclcpp::SerializedMessage message(body.size());
         auto &raw = message.get_rcl_serialized_message();
         std::copy(body.begin(), body.end(), raw.buffer);
         raw.buffer_length = body.size();
 
-        if (frame.function != bridge::topic_code) {
+        if (!bridge::topic_data_code(frame.function)) {
             publish_action_update(frame, name, type, message);
             return;
         }
@@ -954,9 +989,9 @@ private:
         bridge::number(payload, item.name_hash, 4, true);
         bridge::number(payload, item.type_hash, 4, true);
         auto body = item.request.serialize();
-        payload.insert(payload.end(), body.begin(), body.end());
         auto deadline = milliseconds() + uint64_t(timeout_);
-        if (send(mac, item.operation, payload, id, deadline)) {
+        if (send_payload(mac, item.operation, bridge::bytes_view(payload), bridge::bytes_view(body),
+                         id, deadline)) {
             pending_[id] = {&item, header, mac, deadline, uuid};
             if (item.operation == bridge::send_goal_request)
                 goals_[goal_key(item.name_hash, item.type_hash, uuid)] =
@@ -1056,9 +1091,7 @@ private:
     }
     bool send_response(const Bytes &mac, const Rpc &item, const Bytes &id, const Bytes &body)
     {
-        Bytes payload = id;
-        payload.insert(payload.end(), body.begin(), body.end());
-        return send(mac, item.operation + 1, payload);
+        return send_payload(mac, item.operation + 1, bridge::bytes_view(id), bridge::bytes_view(body));
     }
     void expire_remote_calls()
     {
@@ -1125,6 +1158,7 @@ private:
             RCLCPP_ERROR(get_logger(), "Serial disconnected (%s), pending outcomes unknown", last_error_.c_str());
         }
         offline_ = true;
+        transport_peers_->disconnected();
         synchronized_ = false;
         rate_applied_ = 0;
         rate_pending_ = false;
@@ -1190,6 +1224,7 @@ private:
     }
     rclcpp::Clock diagnostics_clock_{RCL_STEADY_TIME};
     Link link_;
+    std::unique_ptr<TransportPeers> transport_peers_;
     BootTool boot_tool_;
     std::string esptool_path_, last_error_;
     uint64_t disconnect_count_ = 0;

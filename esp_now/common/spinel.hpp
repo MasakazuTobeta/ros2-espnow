@@ -2,10 +2,17 @@
 
 #include <cstdint>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 namespace bridge {
 using Bytes = std::vector<uint8_t>;
+using ByteView = std::basic_string_view<uint8_t>;
+
+inline ByteView bytes_view(const Bytes &bytes)
+{
+    return {bytes.data(), bytes.size()};
+}
 
 inline void number(Bytes &out, uint64_t value, unsigned width, bool big = false)
 {
@@ -17,7 +24,9 @@ inline void number(Bytes &out, uint64_t value, unsigned width, bool big = false)
 
 class Reader {
 public:
-    explicit Reader(const Bytes &data) : data_(data) {}
+    explicit Reader(ByteView data) : data_(data) {}
+    explicit Reader(const Bytes &data) : Reader(bytes_view(data)) {}
+    Reader(Bytes &&) = delete;
     uint64_t number(unsigned width, bool big = false)
     {
         uint64_t value = 0;
@@ -27,16 +36,21 @@ public:
         }
         return value;
     }
-    Bytes take(std::size_t count)
+    ByteView take_view(std::size_t count)
     {
         if (count > remaining()) throw std::out_of_range("Truncated field");
-        Bytes result(data_.begin() + position_, data_.begin() + position_ + count);
+        auto result = data_.substr(position_, count);
         position_ += count;
         return result;
     }
+    Bytes take(std::size_t count)
+    {
+        auto view = take_view(count);
+        return Bytes(view.begin(), view.end());
+    }
     std::size_t remaining() const { return data_.size() - position_; }
 private:
-    const Bytes &data_;
+    ByteView data_;
     std::size_t position_ = 0;
 };
 
@@ -61,9 +75,8 @@ inline uint32_t unpack(Reader &reader)
     throw std::out_of_range("Packed integer overflow");
 }
 
-inline uint16_t fcs(const Bytes &data)
+inline uint16_t fcs(ByteView data, uint16_t value = 0xffff)
 {
-    uint16_t value = 0xffff;
     for (auto byte : data) {
         value ^= byte;
         for (int i = 0; i < 8; ++i)
@@ -72,20 +85,35 @@ inline uint16_t fcs(const Bytes &data)
     return value;
 }
 
-inline Bytes hdlc(Bytes data)
+inline uint16_t fcs(const Bytes &data)
 {
-    number(data, uint16_t(~fcs(data)), 2);
-    Bytes wire{0x7e};
-    for (auto byte : data) {
+    return fcs(bytes_view(data));
+}
+
+inline Bytes hdlc(ByteView prefix, ByteView body = {})
+{
+    const uint16_t checksum = ~fcs(body, fcs(prefix));
+    Bytes wire;
+    wire.reserve(prefix.size() + body.size() + 4);
+    wire.push_back(0x7e);
+    auto escape = [&](uint8_t byte) {
         if (byte == 0x7e || byte == 0x7d || byte == 0x11 || byte == 0x13 || byte == 0xf8) {
             wire.push_back(0x7d);
-            wire.push_back(byte ^ 0x20);
-        } else {
-            wire.push_back(byte);
+            byte ^= 0x20;
         }
-    }
+        wire.push_back(byte);
+    };
+    for (auto byte : prefix) escape(byte);
+    for (auto byte : body) escape(byte);
+    escape(uint8_t(checksum));
+    escape(uint8_t(checksum >> 8));
     wire.push_back(0x7e);
     return wire;
+}
+
+inline Bytes hdlc(const Bytes &data)
+{
+    return hdlc(bytes_view(data));
 }
 
 class HdlcDecoder {
@@ -126,7 +154,7 @@ private:
     bool overflow_ = false;
 };
 
-inline uint16_t crc(const Bytes &data)
+inline uint16_t crc(ByteView data)
 {
     uint16_t value = 0xffff;
     for (auto byte : data) {
@@ -135,5 +163,9 @@ inline uint16_t crc(const Bytes &data)
             value = (value << 1) ^ ((value & 0x8000) ? 0x1021 : 0);
     }
     return value;
+}
+inline uint16_t crc(const Bytes &data)
+{
+    return crc(bytes_view(data));
 }
 }

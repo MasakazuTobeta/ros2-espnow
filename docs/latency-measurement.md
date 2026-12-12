@@ -54,6 +54,35 @@ Install `example_interfaces`, `std_msgs`, `std_srvs`, `rclpy` and
 another built executable. This Python measurement utility is separate from the
 C++ runtime driver.
 
+## Local C++ Topic hand-off
+
+The opt-in [`topic_handoff` test package](../bridge_driver/test/topic_handoff)
+uses a fixed 1,024-byte payload to compare serialized generic DDS, typed DDS,
+and typed intra-process delivery. All three use the same C++ executor and run
+two nodes in one process. The intra-process trial checks that the subscriber
+takes ownership of the original message allocation. The measurements exclude
+USB, UDP-NOW and ESP-NOW. The test package is separate from the production driver.
+
+Build the test image shown above and run from the repository root:
+
+```bash
+mkdir -p .runtime/topic-handoff
+docker run --rm --network none \
+  -v "$PWD/bridge_driver/test/topic_handoff:/probe:ro" \
+  -v "$PWD/.runtime/topic-handoff:/evidence" \
+  ros2-espnow-latency:jazzy bash -ec '
+    mkdir /tmp/handoff && cd /tmp/handoff
+    colcon build --base-paths /probe --cmake-args -DCMAKE_BUILD_TYPE=Release
+    source install/setup.bash
+    ros2 run topic_handoff probe > /evidence/samples.csv
+  '
+```
+
+The CSV records each retained delivery from immediately before the publish call
+to the receive callback. The generic trial prepares the serialized message before
+the timer to match the driver's use of an already serialized payload. A timeout
+or failed ownership check exits with an error.
+
 ## Workload and metrics
 
 Defaults are 200 Topic samples at 10 Hz, 100 sequential Service calls, 30 normal

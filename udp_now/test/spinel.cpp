@@ -1,4 +1,4 @@
-#include "../../esp_now/common/network_core.hpp"
+#include "../../esp_now/common/spinel_application.hpp"
 #include "../../esp_now/common/status_led.hpp"
 #include <stdexcept>
 
@@ -14,6 +14,59 @@ bridge::Bytes command(uint32_t code, uint32_t property, const bridge::Bytes &val
     bridge::packed(message, property);
     message.insert(message.end(), value.begin(), value.end());
     return message;
+}
+
+void radio_payload_borrows_the_frame()
+{
+    const bridge::Bytes mac{2,0,0,0,0,1};
+    const bridge::Bytes first{0x7e, 0x7d}, second{0xf8, 0x13, 0x11};
+    bridge::Bytes joined = first;
+    joined.insert(joined.end(), second.begin(), second.end());
+    require(bridge::hdlc(bridge::bytes_view(first), bridge::bytes_view(second)) == bridge::hdlc(joined));
+
+    bridge::Bytes with_prefix{0x81};
+    bridge::append_radio_frame(with_prefix, 123, bridge::topic_code, mac,
+                               bridge::bytes_view(first), bridge::bytes_view(second));
+    const auto wire = bridge::bytes_view(with_prefix).substr(1);
+    const auto frame = bridge::parse_radio(wire);
+    require(frame.payload.data() == wire.data() + bridge::radio_envelope_size - 2);
+    require(frame.payload == bridge::bytes_view(joined));
+}
+
+void application_steps_service_fragmented_serial()
+{
+    const bridge::Bytes mac{2,0,0,0,0,1};
+    bridge::SpinelApplication application(mac, [](const auto &, const auto &) { return false; },
+                                          false, bridge::native_peer_capacity);
+    const auto request = bridge::hdlc(command(2, bridge::info_property, {}));
+    size_t offset = 0;
+    unsigned polls = 0;
+    bridge::HdlcDecoder decoder;
+    bridge::Bytes reply;
+    auto read = [&](uint8_t *data, size_t) {
+        if (offset == request.size()) return 0;
+        *data = request[offset++];
+        return 1;
+    };
+    auto write = [&](const uint8_t *data, size_t size) {
+        size = std::min(size, size_t(2));
+        for (size_t i = 0; i < size; ++i)
+            decoder.accept(data[i], [&](const auto &frame) { reply = frame; });
+        return size;
+    };
+    auto step = [&] {
+        return application.step([] { return uint64_t(10); }, read,
+                                [&](auto &) { ++polls; }, write);
+    };
+    require(!step() && offset == 4 && polls == 1 && reply.empty());
+    for (unsigned turn = 0; turn < 32 && reply.empty(); ++turn) step();
+    require(!application.has_output() && !reply.empty());
+    bridge::Reader info(reply);
+    require(info.number(1) == 0x81 && bridge::unpack(info) == 6 &&
+            bridge::unpack(info) == bridge::info_property);
+    require(info.number(2) == 1 && info.take(6) == mac);
+    require(info.number(2) == bridge::radio_frame_limit &&
+            info.number(2) == bridge::native_peer_capacity);
 }
 
 void scheduling()
@@ -228,8 +281,14 @@ void wrong_ack_leaves_exchange_bounded()
     const bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2}, other{2,0,0,0,0,3};
     const bridge::Bytes id(8, 1);
     unsigned sends = 0;
+    const uint8_t *request_storage = nullptr;
     std::vector<bridge::Bytes> notifications;
-    bridge::NetworkCore core(local, [&](const auto &, const auto &) { ++sends; return true; },
+    bridge::NetworkCore core(local, [&](const auto &, const auto &wire) {
+        if (sends == 0) request_storage = wire.data();
+        if (sends < 4) require(wire.data() == request_storage, "Retry copied the queued frame");
+        ++sends;
+        return true;
+    },
         [&](const auto &message) {
             if (message.front() == 0x80) notifications.push_back(message);
             return true;
@@ -350,6 +409,8 @@ void activity_led()
 
 int main()
 {
+    application_steps_service_fragmented_serial();
+    radio_payload_borrows_the_frame();
     idle_deadlines();
     retry_deadline_after_idle();
     duplicate_cache_admission();

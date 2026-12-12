@@ -63,7 +63,7 @@ def check_peers(device, client):
     tid, _ = device.expect(3, 2000009)
     device.reply(tid, 6, 2000009, b'')
     tid, _ = device.expect(2, 2000006)
-    device.reply(tid, 6, 2000006, b'\x02')
+    device.reply(tid, 6, 2000006, b'\x03')
     tid, options = device.expect(3, 2000007)
     device.reply(tid, 6, 2000007, options)
     tid, rate = device.expect(3, 2000012)

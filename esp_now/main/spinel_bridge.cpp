@@ -1,5 +1,4 @@
-#include "../common/network_core.hpp"
-#include "../common/serial_output.hpp"
+#include "../common/spinel_application.hpp"
 #include "status_led.hpp"
 #include "soc/soc_caps.h"
 #if CONFIG_BRIDGE_ESP_NOW
@@ -31,72 +30,52 @@ bool send_radio(const bridge::Bytes &mac, const bridge::Bytes &wire)
     return false;
 #endif
 }
-class Application {
-public:
-    explicit Application(const bridge::Bytes &mac)
-        : core_(mac, send_radio, [this](const auto &data) { return output(data); },
-                radio_enabled, radio_enabled ? 19 : 20)
-    {
-#if CONFIG_BRIDGE_ESP_NOW
-        core_.set_channel = [](uint8_t value) { return radio.channel(value); };
-        core_.change_peer = [](const auto &peer, bool insert) { return radio.peer(peer, insert); };
-        core_.set_rate = [](auto value, const auto &peers) { return radio.rate(value, peers); };
-#endif
-    }
+uint64_t now_ms()
+{
+    return esp_timer_get_time() / 1000;
+}
 
-    void run()
-    {
-        for (;;) {
-            core_.update_time(esp_timer_get_time() / 1000);
-            read_input();
+void poll_radio(bridge::NetworkCore &core)
+{
 #if CONFIG_BRIDGE_ESP_NOW
-            radio.poll(core_);
+    radio.poll(core);
+#else
+    (void)core;
 #endif
-            const auto now_ms = esp_timer_get_time() / 1000;
-            core_.tick(now_ms);
-            bool progress = write_output();
-            status_led_update(now_ms);
-            ESP_ERROR_CHECK(esp_task_wdt_reset());
-            wait(progress);
-        }
-    }
-private:
-    void read_input()
-    {
-        uint8_t bytes[1024];
-        for (unsigned batch = 0; batch < 4; ++batch) {
-            auto count = serial_read(bytes, sizeof(bytes));
-            if (count <= 0) break;
-            for (int i = 0; i < count; ++i)
-                decoder_.accept(bytes[i], [this](const auto &data) { core_.usb(data); });
-        }
-    }
-    void wait(bool output_progress)
-    {
-        if (serial_read_ready() || (output_progress && !output_.empty())) return;
-        const auto now = uint64_t(esp_timer_get_time() / 1000);
-        // Even LED-free, radio-disabled builds must service the task watchdog.
-        auto deadline = std::min({core_.next_deadline(), status_led_deadline(), now + 1000});
+}
+
+void wait(const bridge::SpinelApplication &application, bool output_progress)
+{
+    if (serial_read_ready() || (output_progress && application.has_output())) return;
+    const auto now = now_ms();
+    // Even LED-free, radio-disabled builds must service the task watchdog.
+    auto deadline = std::min({application.next_deadline(), status_led_deadline(), now + 1000});
 #if CONFIG_BRIDGE_ESP_NOW
-        if (radio.has_events()) return;
-        deadline = std::min(deadline, radio.next_deadline());
+    if (radio.has_events()) return;
+    deadline = std::min(deadline, radio.next_deadline());
 #endif
-        if (deadline <= now) return;
-        auto ticks = std::max(TickType_t(1), pdMS_TO_TICKS(deadline - now));
-        ulTaskNotifyTake(pdTRUE, ticks);
+    if (deadline <= now) return;
+    auto ticks = std::max(TickType_t(1), pdMS_TO_TICKS(deadline - now));
+    ulTaskNotifyTake(pdTRUE, ticks);
+}
+
+void run(const bridge::Bytes &mac)
+{
+    bridge::SpinelApplication application(mac, send_radio, radio_enabled,
+        radio_enabled ? bridge::native_peer_capacity : 20);
+#if CONFIG_BRIDGE_ESP_NOW
+    auto &core = application.network();
+    core.set_channel = [](uint8_t value) { return radio.channel(value); };
+    core.change_peer = [](const auto &peer, bool insert) { return radio.peer(peer, insert); };
+    core.set_rate = [](auto value, const auto &peers) { return radio.rate(value, peers); };
+#endif
+    for (;;) {
+        const bool progress = application.step(now_ms, serial_read, poll_radio, serial_write);
+        status_led_update(now_ms());
+        ESP_ERROR_CHECK(esp_task_wdt_reset());
+        wait(application, progress);
     }
-    bool output(const bridge::Bytes &data)
-    {
-        return output_.push(data);
-    }
-    bool write_output()
-    {
-        return output_.write(serial_write);
-    }
-    bridge::HdlcDecoder decoder_;
-    bridge::SerialOutput output_;
-    bridge::NetworkCore core_;
-};
+}
 }
 
 extern "C" void app_main()
@@ -111,6 +90,5 @@ extern "C" void app_main()
     bridge::Bytes mac(6);
     ESP_ERROR_CHECK(esp_read_mac(mac.data(), ESP_MAC_WIFI_STA));
     ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
-    Application application(mac);
-    application.run();
+    run(mac);
 }

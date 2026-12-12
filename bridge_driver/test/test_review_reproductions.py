@@ -54,7 +54,7 @@ class Radio(Device):
         tid, _ = self.expect(3, 2000009)
         self.reply(tid, 6, 2000009, b'')
         tid, _ = self.expect(2, 2000006)
-        self.reply(tid, 6, 2000006, b'\x02' if routed else b'\x01')
+        self.reply(tid, 6, 2000006, b'\x03' if routed else b'\x02')
         tid, options = self.expect(3, 2000007)
         self.reply(tid, 6, 2000007, options)
         tid, rate_bytes = self.expect(3, 2000012)

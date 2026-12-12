@@ -1,5 +1,5 @@
 #pragma once
-#include "../common/network_core.hpp"
+#include "../common/spinel_application.hpp"
 #include "status_led.hpp"
 #include "bridge_events.hpp"
 #include "driver/gpio.h"
@@ -76,7 +76,7 @@ public:
     }
     bool send(const bridge::Bytes &mac, const bridge::Bytes &wire)
     {
-        if (wire.size() > 1470) return false;
+        if (wire.size() > bridge::radio_frame_limit) return false;
         active_ = true;
         sent_at_ = esp_timer_get_time();
         if (esp_now_send(mac.data(), wire.data(), wire.size()) == ESP_OK) return true;
@@ -94,9 +94,9 @@ public:
         if (lost_completion_.exchange(false)) abort();
         if (active_ && esp_timer_get_time() - sent_at_ >= 1000000) abort();
         Packet packet;
-        for (int i = 0; i < 8 && xQueueReceive(input_, &packet, 0) == pdTRUE; ++i)
+        for (unsigned i = 0; i < bridge::radio_receive_batch && xQueueReceive(input_, &packet, 0) == pdTRUE; ++i)
             core.receive(bridge::Bytes(packet.mac, packet.mac + 6),
-                         bridge::Bytes(packet.data, packet.data + packet.size), packet.rssi);
+                         bridge::ByteView(packet.data, packet.size), packet.rssi);
         core.receive_drops(drops_.exchange(0));
     }
     bool has_events() const
@@ -124,7 +124,7 @@ private:
             config.phymode = WIFI_PHY_MODE_11B;
         return esp_now_set_peer_rate_config(mac.data(), &config) == ESP_OK;
     }
-    struct Packet { uint8_t mac[6]; uint16_t size; int8_t rssi; uint8_t data[1470]; };
+    struct Packet { uint8_t mac[6]; uint16_t size; int8_t rssi; uint8_t data[bridge::radio_frame_limit]; };
     static void antenna()
     {
 #if CONFIG_BRIDGE_XIAO_C6
@@ -137,7 +137,7 @@ private:
     static void received(const esp_now_recv_info_t *info, const uint8_t *data, int size)
     {
         status_led_toggle();
-        if (size < 0 || size > 1470) { ++drops_; bridge_wake(); return; }
+        if (size < 0 || size > int(bridge::radio_frame_limit)) { ++drops_; bridge_wake(); return; }
         Packet packet;
         std::memcpy(packet.mac, info->src_addr, 6);
         std::memcpy(packet.data, data, size);

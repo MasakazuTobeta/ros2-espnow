@@ -50,7 +50,7 @@ is `DATA_BYTES:FREQUENCY_HZ:RETAINED_SAMPLES`; the defaults above use eight
 seconds per retained batch plus five excluded warm-up publishes. The tool
 replaces active registrations, does not flash firmware, and does not restore
 previous registrations. Check each topology's `cleanup.json` afterward.
-The current driver requires ESP-owned routing (routed encoding 2) and always
+The current driver requires ESP-owned routing (routed encoding 3) and always
 submits a Topic once. Connection-state records include `routed_sends_supported`.
 The ESP selects recipients; no per-MAC fallback exists in the current driver.
 Preflight verifies every supplied MAC and disables unused radios before testing.

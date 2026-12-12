@@ -126,13 +126,14 @@ Integer fields in the bridge envelope and hash fields are unsigned, encoded big-
 | Radio function | Version 1 code |
 | --- | --- |
 | Discovery advertisement (subscriptions and servers) | `0x0101` |
-| Topic data | `0x0201` |
+| Legacy Topic data | `0x0201` |
+| Acknowledged Topic data | `0x0202` |
 | Service request / response | `0x0301` / `0x0302` |
 | Action SendGoal request / response | `0x0401` / `0x0402` |
 | Action CancelGoal request / response | `0x0403` / `0x0404` |
 | Action GetResult request / response | `0x0405` / `0x0406` |
 | Action Feedback / Status | `0x0410` / `0x0411` |
-| Request ACK / response ACK | `0x0501` / `0x0502` |
+| Request ACK / response ACK / Topic ACK | `0x0501` / `0x0502` / `0x0503` |
 
 Feedback and Status payloads begin with the 4-byte Action name hash and 4-byte Action type hash, followed by the serialized FeedbackMessage or a single serialized GoalStatus. Both carry the Goal UUID in the ROS body and use best-effort unicast to the originating peer. At a 1,470-byte datagram limit, either body may occupy up to 1,448 bytes.
 
@@ -193,9 +194,43 @@ throttled `RCLCPP_ERROR`. The device also reports the limit in `ESPNOW_INFO`.
 
 ### Topic data
 
-Use the common frame envelope with the topic-data function code. In payload order, encode the topic-name hash (4 bytes), type hash (4 bytes) and unchanged ROS serialized sample (N bytes). The payload length is `8 + N` and the total frame size is `22 + N`. A 1,470-byte datagram carries up to 1,448 serialized bytes. Topic frames use best-effort unicast without request IDs or ACKs.
+For acknowledged Topic unicast (`0x0202`), encode an 8-byte sample ID, the
+4-byte topic-name hash, the 4-byte type hash, and the unchanged ROS serialized
+sample. Use the same ID format as requests. The frame occupies `30 + N` bytes,
+leaving 1,440 serialized bytes in a 1,470-byte datagram.
 
-Before publishing, verify the scope, function, sender MAC against the actual radio source, exact length and CRC. Require at least eight payload bytes and match both hashes to a local `rx` entry.
+The receiver sends a Topic ACK (`0x0503`) with the same ID after accepting
+the sample into its queue to Linux. It ACKs duplicates without enqueuing them
+again. The receiver tracks a 64-sequence window per source MAC, Topic hash pair
+and sender session. Frames older than the window are acknowledged and discarded.
+An unseen sequence inside the window may still arrive out of order. The
+sequence counter is shared, so other streams can contribute to sequence gaps.
+The receiver keeps at most 256 active windows. A once-per-second sweep
+removes windows idle for at least five seconds. At capacity, it drops samples
+from new streams without an ACK until a slot becomes available.
+
+The sender retries only unacknowledged destinations at 10 ms intervals,
+up to two retries per destination. A full queue can prevent a retry. The
+sender reports exhaustion in its radio drop counter. The USB submission reply
+still reports the initial send status. Firmware and drivers on both ends must
+support the acknowledged Topic format. Receivers still accept legacy
+`0x0201` frames with no sample ID or Topic ACK.
+
+A finite Topic `qos.lifespan_ms` sets the retry interval to the smaller of
+10 ms and one quarter of the configured lifespan, rounded down with a 1 ms
+minimum. The retry count is still two. The sender suppresses initial sends
+and retries once the remaining lifetime is exhausted.
+
+A newer sample with the same Topic name and type hashes ends ACK tracking for
+the prior sample. For a still-subscribed destination that has not ACKed, send
+the prior sample once before the new sample when its lifetime and retry budget
+allow. Reuse a queued retry and count a retry already handed to the radio as
+the final attempt. Do not wait for an ACK on this last attempt. Reserve room
+for the new sample before adding any final retries.
+
+Before publishing, verify the scope, function, sender MAC, length and CRC, and
+match both hashes to a local `rx` entry. Use sequence-focused tests to verify
+the retry limit, the ACK source, and duplicate suppression after a lost ACK.
 
 ### Service and Action request/response data
 
@@ -248,7 +283,7 @@ Test with a local client and simulated advertisements. Check availability after 
 
 Before USB submission, the originating Linux driver assigns a distinct bridge request ID to each ROS call, including calls with identical payloads. The response echoes that ID. The driver submits each request once. Dispatch distinct requests asynchronously to the ROS server and let its executor, callback group and QoS govern concurrency and queuing.
 
-Encode the request ID as a 32-bit session ID followed by a 32-bit sequence number, both unsigned and big-endian (8 bytes total). The driver generates a fresh random session ID at startup and increments a single sequence counter across Service and Action calls. Before the counter would wrap, start a new random session for subsequent calls. Pending exchanges retain their original IDs. Retries, ACKs and responses carry the full ID unchanged. Topic samples and Action Feedback omit it. The ESP32 compares all 8 bytes and can retain its duplicate records across a driver restart without persisting counters or purging peers.
+Encode the request ID as a 32-bit session ID followed by a 32-bit sequence number, both unsigned and big-endian (8 bytes total). The driver generates a fresh random session ID at startup and increments a single sequence counter across Service and Action calls. Before the counter would wrap, start a new random session for subsequent calls. Pending exchanges retain their original IDs. Retries, ACKs and responses carry the full ID unchanged. Acknowledged Topic samples use the same ID layout and sequence counter. Action Feedback omits it. The ESP32 compares all 8 bytes and can retain its duplicate records across a driver restart without persisting counters or purging peers.
 
 To verify restart handling, retain the peer's duplicate records and reuse a sequence number under a new session ID. The peer must accept the new call exactly once. Inject a delayed ACK and response for the old ID and verify that the new call still waits for its own ACK and response. Exercise the same case at sequence rollover with an earlier call still pending.
 

@@ -8,12 +8,12 @@ class FilteredSubscription : public rclcpp::GenericSubscription {
 public:
     using rclcpp::GenericSubscription::GenericSubscription;
     std::function<bool(const rclcpp::MessageInfo &)> reject;
+    std::function<void(const rclcpp::SerializedMessage &, const rclcpp::MessageInfo &)> accepted;
     void handle_serialized_message(
         const std::shared_ptr<rclcpp::SerializedMessage> &message,
         const rclcpp::MessageInfo &info) override
     {
-        if (!reject || !reject(info))
-            rclcpp::GenericSubscription::handle_serialized_message(message, info);
+        if (!reject || !reject(info)) accepted(*message, info);
     }
 };
 }

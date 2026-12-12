@@ -1,10 +1,12 @@
 """Exercise deferred USB management services without attached hardware."""
+import contextlib
 import os
 import json
 from types import SimpleNamespace
 from pathlib import Path
 import pty
 import select
+import socket
 import struct
 import subprocess
 import time
@@ -12,6 +14,8 @@ import time
 import pytest
 import rclpy
 from std_srvs.srv import SetBool, Trigger
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import SetParametersAtomically
 
 from test_review_reproductions import Radio, until
 
@@ -73,6 +77,98 @@ def status(usb):
     result = response(node, state.call_async(Trigger.Request()))
     assert result.success
     return SimpleNamespace(**json.loads(result.message))
+
+
+def test_transport_peer_services_forward_management_over_spinel(usb):
+    node, radio, _, _, _, _ = usb
+    listing = node.create_client(Trigger, '/espnow_driver/get_transport_peers')
+    editing = node.create_client(SetParametersAtomically, '/espnow_driver/edit_transport_peers')
+    assert listing.wait_for_service(timeout_sec=2) and editing.wait_for_service(timeout_sec=2)
+    endpoint = b'\xc0\xa8\x14\x1e' + struct.pack('>H', 47002)
+    operation = listing.call_async(Trigger.Request())
+    tid, query = radio.expect(2, 2000013)
+    assert query == b''
+    radio.reply(tid, 6, 2000013, struct.pack('<II', 5, 129) + endpoint * 128)
+    tid, query = radio.expect(2, 2000013)
+    assert query == struct.pack('<II', 5, 128)
+    radio.reply(tid, 6, 2000013, struct.pack('<II', 5, 129) + endpoint)
+    result = response(node, operation)
+    assert result.success and json.loads(result.message)['peers'] == ['192.168.20.30:47002'] * 129
+
+    for name, op in (('add', 1), ('remove', 2)):
+        parameter = Parameter(name=name, value=ParameterValue(
+            type=ParameterType.PARAMETER_STRING, string_value='192.168.20.30:47002'))
+        operation = editing.call_async(SetParametersAtomically.Request(parameters=[parameter]))
+        tid, payload = radio.expect(3, 2000013)
+        assert payload == bytes([op]) + endpoint
+        radio.reply(tid, 6, 0, b'\x00')
+        assert response(node, operation).result.successful
+
+
+def test_transport_peer_service_reports_unsupported_property(usb):
+    node, radio, _, _, _, _ = usb
+    listing = node.create_client(Trigger, '/espnow_driver/get_transport_peers')
+    assert listing.wait_for_service(timeout_sec=2)
+    operation = listing.call_async(Trigger.Request())
+    tid, _ = radio.expect(2, 2000013)
+    radio.reply(tid, 6, 0, b'\x02')
+    result = response(node, operation)
+    assert not result.success and 'does not support' in result.message
+
+
+def test_transport_peer_services_update_a_running_udp_now(tmp_path):
+    with contextlib.ExitStack() as cleanup:
+        sockets = [cleanup.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+                   for _ in range(3)]
+        for sock in sockets:
+            sock.bind(('127.0.0.1', 0))
+        local, retained, added = ['127.0.0.1:' + str(sock.getsockname()[1]) for sock in sockets]
+        sockets[0].close()
+        config = tmp_path / 'udp.yaml'
+        config.write_text('protocol: spinel\nmac: "02:00:00:00:00:01"\n'
+                          f'bind: "{local}"\npeers: ["{retained}"]\n')
+        emulator = subprocess.Popen(['/tmp/udp-build/udp-now', str(config)], text=True,
+                                    stdout=subprocess.PIPE)
+        cleanup.callback(stop_test_process, emulator)
+        assert select.select([emulator.stdout], [], [], 3)[0]
+        port = emulator.stdout.readline().strip()
+        yaml_file = tmp_path / 'bridge.yaml'
+        yaml_file.write_text('{}')
+        driver = subprocess.Popen(['/tmp/ws/install/bridge_driver/lib/bridge_driver/driver',
+                                   '--ros-args', '-p', 'port:=' + port, '-p', f'config_file:={yaml_file}'])
+        cleanup.callback(stop_test_process, driver)
+        rclpy.init()
+        cleanup.callback(rclpy.shutdown)
+        node = rclpy.create_node('live_udp_peer_services')
+        cleanup.callback(node.destroy_node)
+        check_live_peer_services(node, port, retained, added)
+        assert emulator.poll() is None and driver.poll() is None
+
+
+def stop_test_process(process):
+    process.terminate()
+    process.communicate(timeout=5)
+
+
+def check_live_peer_services(node, port, retained, added):
+    state = node.create_client(Trigger, '/espnow_driver/get_connection_state')
+    listing = node.create_client(Trigger, '/espnow_driver/get_transport_peers')
+    editing = node.create_client(SetParametersAtomically, '/espnow_driver/edit_transport_peers')
+    assert all(client.wait_for_service(timeout_sec=3) for client in (state, listing, editing))
+    def get_state():
+        return json.loads(response(node, state.call_async(Trigger.Request())).message)
+    until(lambda: get_state()['connected'], node)
+    old = get_state()
+    for name, expected in (('add', [retained, added]), ('remove', [retained])):
+        parameter = Parameter(name=name, value=ParameterValue(
+            type=ParameterType.PARAMETER_STRING, string_value=added))
+        request = SetParametersAtomically.Request(parameters=[parameter])
+        assert response(node, editing.call_async(request)).result.successful
+        result = response(node, listing.call_async(Trigger.Request()))
+        assert result.success and json.loads(result.message)['peers'] == expected
+    current = get_state()
+    assert current['connected'] and current['port'] == port
+    assert current['disconnect_count'] == old['disconnect_count']
 
 
 def test_boot_run_and_configuration_replay(usb):
@@ -156,7 +252,7 @@ def test_run_response_waits_for_configuration_ack(usb):
     tid, _ = radio.expect(3, 2000009)
     radio.reply(tid, 6, 2000009, b'')
     tid, _ = radio.expect(2, 2000006)
-    radio.reply(tid, 6, 2000006, b'\x02')
+    radio.reply(tid, 6, 2000006, b'\x03')
     tid, options = radio.expect(3, 2000007)
     radio.reply(tid, 6, 2000007, options)
     tid, rate = radio.expect(3, 2000012)
@@ -212,7 +308,7 @@ def test_maintenance_interval_and_event_driven_usb(usb):
     assert time.monotonic() - start < 0.15
     radio.reply(tid, 6, 2000009, b'')
     tid, _ = radio.expect(2, 2000006)
-    radio.reply(tid, 6, 2000006, b'\x02')
+    radio.reply(tid, 6, 2000006, b'\x03')
     tid, options = radio.expect(3, 2000007)
     radio.reply(tid, 6, 2000007, options)
     tid, rate = radio.expect(3, 2000012)
@@ -229,7 +325,7 @@ def test_maintenance_interval_and_event_driven_usb(usb):
     assert time.monotonic() - start < 0.15
     radio.reply(tid, 6, 2000009, b'')
     tid, _ = radio.expect(2, 2000006)
-    radio.reply(tid, 6, 2000006, b'\x02')
+    radio.reply(tid, 6, 2000006, b'\x03')
     tid, options = radio.expect(3, 2000007)
     radio.reply(tid, 6, 2000007, options)
     tid, rate = radio.expect(3, 2000012)

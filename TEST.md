@@ -236,10 +236,11 @@ disabled. See [watchdog coverage](docs/firmware-bringup.md#watchdog-coverage) fo
 hardware fault-injection and idle validation; these are separate from the normal
 firmware-free host test suite.
 
-Transport CTest also saturates the native serial notification queue, requires
-the outstanding transaction reply to remain admissible, and checks FIFO framing
-across partial and temporarily blocked writes. The queue remains bounded;
-draining restores notification admission.
+Transport CTest exercises the shared Spinel application with fragmented input
+and partial output. It checks that decoded payloads reference the input
+frame and that reliable retries reuse their encoded frame. It also fills
+the shared serial notification queue and verifies that control replies fit
+and FIFO framing survives blocked writes. Draining restores admission.
 
 For firmware recovery changes, follow the [fault-injection requirements](docs/firmware-bringup.md#recovery-requirements).
 Exercise stalled task execution and stalled communication with a live processing

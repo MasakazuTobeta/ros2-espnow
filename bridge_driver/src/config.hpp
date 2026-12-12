@@ -59,10 +59,12 @@ inline void require_policy(const std::string &value, const std::set<std::string>
     if (!allowed.count(value)) throw std::runtime_error("Invalid QoS policy: " + value);
 }
 
-inline rclcpp::QoS qos(const YAML::Node &entry, const char *key = "qos")
+inline rclcpp::QoS qos(const YAML::Node &entry, const char *key = "qos", bool topic = false)
 {
     auto settings = entry[key] ? entry[key] : YAML::Node(YAML::NodeType::Map);
-    require_known_keys(settings, {"depth", "reliability", "durability", "history"});
+    std::set<std::string> keys{"depth", "reliability", "durability", "history"};
+    if (topic) keys.insert("lifespan_ms");
+    require_known_keys(settings, keys);
     int depth = settings["depth"].as<int>(10);
     auto reliability = settings["reliability"].as<std::string>("reliable");
     auto durability = settings["durability"].as<std::string>("volatile");
@@ -75,6 +77,8 @@ inline rclcpp::QoS qos(const YAML::Node &entry, const char *key = "qos")
     if (history == "keep_all") value.keep_all();
     if (reliability == "best_effort") value.best_effort();
     if (durability == "transient_local") value.transient_local();
+    const auto lifespan = settings["lifespan_ms"].as<uint32_t>(0);
+    if (lifespan) value.lifespan(rmw_time_t{lifespan / 1000, (lifespan % 1000) * 1000000ULL});
     return value;
 }
 }  // namespace host::config
