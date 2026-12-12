@@ -5,6 +5,14 @@
 #include <set>
 
 namespace bridge {
+// C++17 equivalent of std::erase_if for associative containers.
+template<class Map, class Predicate>
+void erase_entries(Map &entries, Predicate remove)
+{
+    for (auto it = entries.begin(); it != entries.end();)
+        if (remove(*it)) it = entries.erase(it); else ++it;
+}
+
 constexpr uint32_t info_property = 2000000;
 constexpr uint32_t peers_property = 2000001;
 constexpr uint32_t advertise_property = 2000002;

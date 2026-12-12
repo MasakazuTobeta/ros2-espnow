@@ -1,8 +1,5 @@
 #pragma once
-#include <rclcpp/guard_condition.hpp>
-#include <rclcpp/waitable.hpp>
-#include <rclcpp/timer.hpp>
-#include <rclcpp/version.h>
+#include "guard_waitable.hpp"
 #include <atomic>
 #include <cerrno>
 #include <condition_variable>
@@ -16,7 +13,7 @@
 
 namespace host {
 // The helper thread observes readiness. Only the executor callback performs I/O.
-class SerialEvents : public rclcpp::Waitable {
+class SerialEvents : public GuardWaitable {
 public:
     explicit SerialEvents(std::function<void()> process) : process_(std::move(process))
     {
@@ -60,37 +57,17 @@ public:
         pending_ = false;
         condition_.notify_all();
     }
-    size_t get_number_of_ready_guard_conditions() override { return 1; }
-#if RCLCPP_VERSION_MAJOR >= 28
-    void add_to_wait_set(rcl_wait_set_t &set) override { add(set); }
-    bool is_ready(const rcl_wait_set_t &set) override { return ready(set); }
-    void execute(const std::shared_ptr<void> &) override { process(); }
-#else
-    void add_to_wait_set(rcl_wait_set_t *set) override { add(*set); }
-    bool is_ready(rcl_wait_set_t *set) override { return ready(*set); }
-    void execute(std::shared_ptr<void> &) override { process(); }
-#endif
     std::shared_ptr<void> take_data() override { return token_; }
-    std::shared_ptr<void> take_data_by_entity_id(size_t) override { return token_; }
-    void set_on_ready_callback(std::function<void(size_t, int)> callback) override
-    {
-        guard_.set_on_trigger_callback(
-            [callback = std::move(callback)](size_t count) { callback(count, 0); });
-    }
-    void clear_on_ready_callback() override { guard_.set_on_trigger_callback(nullptr); }
-#if RCLCPP_VERSION_MAJOR > 28
-    std::vector<rclcpp::TimerBase::SharedPtr> get_timers() const override { return {}; }
-#endif
 private:
-    void add(rcl_wait_set_t &set)
+    void add(rcl_wait_set_t &set) override
     {
         if (rcl_wait_set_add_guard_condition(&set, &guard_.get_rcl_guard_condition(), nullptr) != RCL_RET_OK)
             throw std::runtime_error("Cannot add USB guard condition");
         // Another ready ROS entity can be selected first and consume the wakeup.
         if (pending_) notify();
     }
-    bool ready(const rcl_wait_set_t &) const { return pending_; }
-    void process()
+    bool ready(const rcl_wait_set_t &) override { return pending_; }
+    void process(const std::shared_ptr<void> &) override
     {
         process_();
         consumed();
@@ -116,7 +93,6 @@ private:
         }
     }
     std::shared_ptr<void> token_ = std::make_shared<int>(0);
-    rclcpp::GuardCondition guard_;
     int control_[2];
     std::thread thread_;
     std::atomic<bool> stopping_{true}, writing_{false};

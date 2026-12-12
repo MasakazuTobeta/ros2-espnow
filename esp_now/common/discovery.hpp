@@ -1,6 +1,10 @@
 #pragma once
 #include "radio.hpp"
+#ifndef BRIDGE_DISCOVERY_NLOHMANN
 #include <cJSON.h>
+#else
+#include <nlohmann/json.hpp>
+#endif
 #include <map>
 #include <memory>
 #include <set>
@@ -42,14 +46,19 @@ inline void bounded_json(const std::string &text)
     }
 }
 
+inline uint32_t advertisement_hash(const std::string &text)
+{
+    if (text.size() != 8 || text.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+        throw std::out_of_range("Advertisement hash");
+    return std::stoul(text, nullptr, 16);
+}
+
+#ifndef BRIDGE_DISCOVERY_NLOHMANN
 inline uint32_t descriptor_hash(const cJSON *entry, const char *key)
 {
     auto value = cJSON_GetObjectItemCaseSensitive(entry, key);
     if (!cJSON_IsString(value)) throw std::out_of_range("Advertisement hash type");
-    std::string text(value->valuestring);
-    if (text.size() != 8 || text.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
-        throw std::out_of_range("Advertisement hash");
-    return std::stoul(text, nullptr, 16);
+    return advertisement_hash(value->valuestring);
 }
 
 inline void descriptor_group(std::set<Endpoint> &result, const cJSON *root, const char *key, uint8_t kind)
@@ -64,18 +73,43 @@ inline void descriptor_group(std::set<Endpoint> &result, const cJSON *root, cons
     }
 }
 
+#else
+inline void descriptor_group(std::set<Endpoint> &result, const nlohmann::json &root,
+                             const char *key, uint8_t kind)
+{
+    auto group = root.find(key);
+    if (group == root.end()) return;
+    if (!group->is_array()) throw std::out_of_range("Advertisement descriptor list");
+    for (const auto &entry : *group)
+        result.insert({kind, advertisement_hash(entry.at("name_hash").get<std::string>()),
+                             advertisement_hash(entry.at("type_hash").get<std::string>())});
+}
+#endif
+
 inline std::set<Endpoint> parse_descriptors(ByteView bytes)
 {
     std::string text(bytes.begin(), bytes.end());
     if (text.find('\0') != std::string::npos) throw std::out_of_range("Advertisement NUL");
     bounded_json(text);
+    std::set<Endpoint> result;
+#ifndef BRIDGE_DISCOVERY_NLOHMANN
     std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
         cJSON_ParseWithOpts(text.c_str(), nullptr, true), cJSON_Delete);
     if (!cJSON_IsObject(root.get())) throw std::out_of_range("Advertisement JSON");
-    std::set<Endpoint> result;
     descriptor_group(result, root.get(), "topics", 0);
     descriptor_group(result, root.get(), "services", 1);
     descriptor_group(result, root.get(), "actions", 2);
+#else
+    try {
+        const auto root = nlohmann::json::parse(text);
+        if (!root.is_object()) throw std::out_of_range("Advertisement JSON");
+        descriptor_group(result, root, "topics", 0);
+        descriptor_group(result, root, "services", 1);
+        descriptor_group(result, root, "actions", 2);
+    } catch (const nlohmann::json::exception &error) {
+        throw std::out_of_range(error.what());
+    }
+#endif
     return result;
 }
 
@@ -102,13 +136,11 @@ public:
     }
     void expire(uint64_t now)
     {
-        for (auto it = routes_.begin(); it != routes_.end();)
-            if (it->second <= now) it = routes_.erase(it); else ++it;
+        erase_entries(routes_, [now](const auto &entry) { return entry.second <= now; });
     }
     void forget(const Bytes &mac)
     {
-        for (auto it = routes_.begin(); it != routes_.end();)
-            if (it->first.second == mac) it = routes_.erase(it); else ++it;
+        erase_entries(routes_, [&mac](const auto &entry) { return entry.first.second == mac; });
     }
     void clear() { routes_.clear(); }
     uint64_t deadline() const

@@ -40,25 +40,19 @@ public:
         pressure_high_ = false;
         output_.clear();
         waiting_ = false;
-        mac.clear();
         decoder_ = bridge::HdlcDecoder();
     }
     void reconnect()
     {
-        close_port();
+        suspend();
         open_port();
-        queue_.clear();
-        pressure_high_ = false;
-        output_.clear();
-        waiting_ = false;
-        mac.clear();
-        decoder_ = bridge::HdlcDecoder();
         command(2, bridge::info_property);
     }
     size_t queued_commands() const { return queue_.size(); }
     bool in_flight() const { return waiting_; }
     bool full() const { return queue_.size() >= queue_capacity; }
-    using Completion = std::function<void(unsigned)>;
+    // The response view is valid only during the completion callback.
+    using Completion = std::function<void(unsigned, bridge::ByteView)>;
     void command(uint32_t command, uint32_t property, Bytes value = {}, Completion done = {},
                  Bytes request_id = {}, uint64_t expires = 0, uint8_t retry_ms = 0)
     {
@@ -102,9 +96,6 @@ public:
     {
         if (expired()) tick();
     }
-    Bytes mac;
-    uint16_t profile_version = 0, radio_payload_limit = 0, peer_limit = 0;
-    std::function<void()> ready;
 private:
     void check_pressure()
     {
@@ -185,7 +176,7 @@ private:
         const auto now = milliseconds();
         if (now >= active_.expires) {
             output_.clear();
-            if (active_.done) active_.done(12);
+            if (active_.done) active_.done(12, {});
             waiting_ = false;
             if (blocked) blocked(false);
             return false;
@@ -226,38 +217,22 @@ private:
     }
     void complete(uint32_t command, uint32_t property, bridge::ByteView value)
     {
+        unsigned status = 0;
         if (command == 6 && property == 0) {
             bridge::Reader reader(value);
-            auto status = bridge::unpack(reader);
+            status = bridge::unpack(reader);
             if (!status && active_.code >= 4) return;
-            if (active_.done) active_.done(status);
-            else dispatch(property, value);
-        } else {
-            if (!matches(command, property, value)) return;
-            notify_get(property, value);
-            if (active_.done) active_.done(0);
-            else dispatch(property, value);
-        }
+        } else if (!matches(command, property, value)) return;
+
+        if (active_.done) active_.done(status, property ? value : bridge::ByteView{});
+        else dispatch(property, value);
         waiting_ = false;
-    }
-    void notify_get(uint32_t property, bridge::ByteView value)
-    {
-        if (active_.code == 2 && active_.done && property_received) property_received(property, value);
     }
     void dispatch(uint32_t property, bridge::ByteView value)
     {
-            if (property_received) property_received(property, value);
-            if (property == 0 && !value.empty() && value[0])
-                throw std::runtime_error("ESP32 LAST_STATUS " + std::to_string(value[0]));
-            if (property == bridge::info_property) {
-                bridge::Reader info(value);
-                profile_version = info.number(2);
-                if (profile_version != 1) throw std::runtime_error("Unsupported profile");
-                mac = info.take(6);
-                radio_payload_limit = info.number(2);
-                peer_limit = info.number(2);
-                if (ready) ready();
-            }
+        if (property_received) property_received(property, value);
+        if (property == 0 && !value.empty() && value[0])
+            throw std::runtime_error("ESP32 LAST_STATUS " + std::to_string(value[0]));
     }
     std::string path_;
     int fd_ = -1;

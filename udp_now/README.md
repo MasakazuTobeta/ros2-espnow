@@ -2,7 +2,7 @@
 
 UDP-NOW emulates one ESP32 on Linux. It prints a virtual serial port (PTY) for
 the ROS driver and exchanges application frames with other instances over IPv4
-UDP. In Spinel mode it runs the same application loop, serial framing and network
+UDP. It runs the same application loop, serial framing and network
 core as the native ESP-NOW firmware.
 
 ## Start an emulator
@@ -27,8 +27,7 @@ peers: ["127.0.0.1:47002"]
 Run `.runtime/udp-now/build/udp-now .runtime/udp-now/a.yaml`. For the second
 instance, use a separate YAML file, swap the two endpoints and choose a different MAC.
 Keep both processes running. Pass each printed PTY path as the `port` parameter
-of its [C++ driver](../bridge_driver/README.md#start). For the legacy
-[Python driver](../communication/README.md), omit `protocol` and `mac`.
+of its [C++ driver](../bridge_driver/README.md#start). The `protocol` key defaults to `spinel`. Each instance requires a `mac`.
 
 ## Update peers while running
 

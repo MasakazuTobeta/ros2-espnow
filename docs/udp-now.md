@@ -5,12 +5,11 @@ raw pseudoterminal (PTY) for both serial directions. Closing the emulator
 exercises the driver's serial disconnect and recovery path. See the
 [configuration example](../udp_now/README.md#start-an-emulator).
 
-## Transport modes
+## Transport
 
-| Mode | PTY | UDP datagram |
-| --- | --- | --- |
-| Spinel | [Spinel over HDLC-Lite](usb-protocol.md) | One complete [ESP-NOW application frame](discovery.md#provisional-wire-format), including sender MAC and CRC |
-| Legacy (default) | Shared byte-array serial codec | One unchanged broadcast payload, up to 1,490 bytes |
+The PTY carries [Spinel over HDLC-Lite](usb-protocol.md). Each UDP datagram
+contains one complete [ESP-NOW frame](discovery.md#provisional-wire-format),
+including the sender MAC and CRC.
 
 The shared Spinel loop processes bounded serial and radio batches, updates
 timers and drains a 32-frame serial queue. Linux waits on PTY and UDP

@@ -1,7 +1,7 @@
 # Project TODOs
 
 - [x] Confirm XIAO ESP32-C6 as the production board and ESP-IDF 5.4 as the build version; serial paths remain local configuration.
-- [ ] Implement and test [serial port discovery](communication/README.md#planned-port-discovery) for available bridge devices.
+- [ ] Implement and test serial port discovery using USB descriptions and idle ports.
 - [ ] Document the standard development environment and dependency installation procedure.
 - [x] Document the [USB profile](docs/usb-protocol.md), [discovery design](docs/discovery.md) and [hardware procedures](docs/firmware-bringup.md).
 - [ ] Define branch, commit, and PR conventions.

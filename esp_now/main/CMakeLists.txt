@@ -1,6 +1,1 @@
-if(CONFIG_BRIDGE_SPINEL)
-    set(bridge_source "spinel_bridge.cpp")
-else()
-    set(bridge_source "esp_comms.cpp")
-endif()
-idf_component_register(SRCS "${bridge_source}" INCLUDE_DIRS ".")
+idf_component_register(SRCS "spinel_bridge.cpp" INCLUDE_DIRS ".")

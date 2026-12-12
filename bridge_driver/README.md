@@ -5,6 +5,10 @@ through the Spinel USB interface. It loads installed ROS type support at runtime
 Use it with UDP-NOW for hardware-free development or the native ESP32 Spinel
 profile for radio bridging. Multi-board validation is recorded in the testing guide.
 
+The driver uses nlohmann/json. UDP-NOW and ESP32 share the cJSON advertisement parser.
+Install `nlohmann-json3-dev` alongside `libyaml-cpp-dev` for native Ubuntu builds.
+The test image includes both libraries.
+
 ## Start
 
 Pass the serial device and bridge configuration file:

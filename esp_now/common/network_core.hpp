@@ -56,10 +56,7 @@ public:
             notify_expired(mac, peer->second);
             learned_.erase(peer);
         }
-        for (auto it = pending_.begin(); it != pending_.end();) {
-            if (it->second.mac == mac) it = pending_.erase(it);
-            else ++it;
-        }
+        erase_entries(pending_, [&mac](const auto &entry) { return entry.second.mac == mac; });
         discard_peer_transmissions(mac);
     }
     void usb(const Bytes &data)
@@ -111,7 +108,7 @@ public:
     void update_time(uint64_t now)
     {
         now_ = now;
-        expire_duplicates();
+        erase_entries(duplicates_, [this](const auto &entry) { return entry.second.expires <= now_; });
         expire_topic_windows();
         expire_discovery();
     }
@@ -211,10 +208,7 @@ private:
     void expire_topic_windows()
     {
         if (now_ < next_topic_sweep_) return;
-        for (auto it = topic_windows_.begin(); it != topic_windows_.end();) {
-            if (it->second.expires <= now_) it = topic_windows_.erase(it);
-            else ++it;
-        }
+        erase_entries(topic_windows_, [this](const auto &entry) { return entry.second.expires <= now_; });
         next_topic_sweep_ = topic_windows_.empty() ? UINT64_MAX : now_ + 1000;
     }
     struct TopicTiming { uint64_t interval, expires; };
@@ -452,10 +446,7 @@ private:
         if (insert) peers_.insert(mac);
         else {
             peers_.erase(mac);
-            for (auto it = topic_pending_.begin(); it != topic_pending_.end();) {
-                if (it->second.mac == mac) it = topic_pending_.erase(it);
-                else ++it;
-            }
+            erase_entries(topic_pending_, [&mac](const auto &entry) { return entry.second.mac == mac; });
         }
         return true;
     }
@@ -946,12 +937,6 @@ private:
         block->second.seen |= bit;
         block->second.expires = now_ + 2000;
         return true;
-    }
-    void expire_duplicates()
-    {
-        for (auto it = duplicates_.begin(); it != duplicates_.end();) {
-            if (it->second.expires <= now_) it = duplicates_.erase(it); else ++it;
-        }
     }
     void retry()
     {
