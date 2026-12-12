@@ -127,6 +127,10 @@ inline bool response_code(uint16_t code)
 {
     return code == service_response || code == send_goal_response || code == cancel_goal_response || code == get_result_response;
 }
+inline bool is_exchange(uint16_t code)
+{
+    return request_code(code) || response_code(code);
+}
 inline bool ack_code(uint16_t code)
 {
     return code == request_ack || code == response_ack || code == topic_ack;

@@ -85,12 +85,11 @@ private:
 
     static std::string endpoint_text(bridge::Reader &reader)
     {
-        std::string text;
-        for (unsigned index = 0; index < 4; ++index) {
-            if (index) text += '.';
-            text += std::to_string(reader.number(1));
-        }
-        return text + ':' + std::to_string(reader.number(2, true));
+        const auto address = reader.take_view(4);
+        char text[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, address.data(), text, sizeof(text)))
+            throw std::runtime_error("Invalid peer address");
+        return std::string(text) + ':' + std::to_string(reader.number(2, true));
     }
 
     static bool append_page(Listing &listing, bridge::ByteView value)
@@ -106,8 +105,9 @@ private:
         if (reader.remaining() != count * bridge::ipv4_endpoint_size)
             throw std::out_of_range("Invalid endpoint page length");
         for (std::size_t index = 0; index < count; ++index) {
-            if (listing.offset++) listing.json += ',';
+            if (listing.offset) listing.json += ',';
             listing.json += '"' + endpoint_text(reader) + '"';
+            ++listing.offset;
         }
         return listing.offset == listing.total;
     }

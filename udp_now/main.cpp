@@ -95,15 +95,15 @@ private:
         return peers;
     }
 
-    void apply_peers(std::vector<sockaddr_in> peers)
+    void remove_routes(const sockaddr_in &peer)
     {
-        if (std::equal(peers.begin(), peers.end(), peers_.begin(), peers_.end(), same)) return;
-        peers_.swap(peers);
-        ++peer_revision_;
         for (auto it = routes_.begin(); it != routes_.end();) {
-            if (has_endpoint(peers_, it->second)) { ++it; continue; }
-            spinel_->network().forget_transport_peer(it->first);
-            it = routes_.erase(it);
+            if (same(it->second, peer)) {
+                spinel_->network().forget_transport_peer(it->first);
+                it = routes_.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
 
@@ -136,12 +136,17 @@ private:
         peer.sin_addr.s_addr = htonl(reader.number(4, true));
         peer.sin_port = htons(reader.number(2, true));
         if ((operation != 1 && operation != 2) || !peer.sin_port || same(peer, local_)) return 3;
-        auto peers = peers_;
-        auto position = std::find_if(peers.begin(), peers.end(),
+        auto position = std::find_if(peers_.begin(), peers_.end(),
                                      [&](const auto &entry) { return same(entry, peer); });
-        if (operation == 1 && position == peers.end()) peers.push_back(peer);
-        if (operation == 2 && position != peers.end()) peers.erase(position);
-        apply_peers(std::move(peers));
+        if (operation == 1) {
+            if (position != peers_.end()) return 0;
+            peers_.push_back(peer);
+        } else {
+            if (position == peers_.end()) return 0;
+            peers_.erase(position);
+            remove_routes(peer);
+        }
+        ++peer_revision_;
         return 0;
     }
 

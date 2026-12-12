@@ -33,10 +33,8 @@ of its [C++ driver](../bridge_driver/README.md#start). For the legacy
 ## Update peers while running
 
 Use the [driver's transport peer services](../docs/driver.md#transport-peers)
-to list, add, or remove endpoints through the same PTY. Edits apply to the
-running emulator. The startup YAML remains the source for the initial list.
-
-If a new peer has an endpoint allowlist, add this instance there as well.
+to list, add or remove endpoints. Add each instance to the other’s peer list.
+Edits last until the emulator restarts.
 
 See the [emulator design](../docs/udp-now.md) for routing and protocol limits.
 Run `pytest -k transport` from the repository root after the

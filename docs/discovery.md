@@ -1,47 +1,33 @@
-# Bridge discovery draft
+# Bridge discovery and radio protocol
 
-Status: first-release requirements and provisional wire format. A development subset has been implemented and hardware-validated; see [driver status](driver.md#remaining-work) and [hardware validation](../TEST.md#hardware-validation).
+See the [driver reference](driver.md) for supported features and the
+[hardware results](../TEST.md#hardware-validation) for validation coverage.
 
 ## Behavior
 
-ROS graph discovery stays local to each Linux driver through standard ROS 2 discovery. The driver reads bridge topics from YAML. Each entry specifies a topic name, ROS message type, and direction. Here, `tx` means subscribing locally and transmitting wirelessly, and `rx` means receiving wirelessly and publishing locally.
+ROS discovery stays on each host. The driver loads YAML and sends the scope,
+subscriptions and available servers to the attached ESP32 or UDP-NOW instance.
+Once enabled, the core broadcasts one advertisement per second, even when
+the descriptor list is empty. A broadcast confirms radio presence only.
 
-At startup and when the advertised set changes, the Linux driver installs the scope tag and local subscription and server descriptors on the ESP32. Once configured, the ESP32 uses its own 1 Hz timer and round-robin cursor to build and broadcast one advertisement per tick. An enabled, empty descriptor list produces an empty host announcement. This signals the radio's presence and last configured capabilities. Linux process and server health require separate observation.
+The core owns peer registration and up to 256 endpoint/MAC leases. It rejects
+an advertisement as a unit if registration fails or the leases would exceed
+capacity. Repeated SDK peer removal failures trigger firmware recovery.
 
-The ESP32 owns wireless discovery and the authoritative endpoint-to-MAC table.
-It validates scoped advertisements, merges advertised name/type hash pairs with
-independent monotonic leases, registers radio peers and expires unused peers.
-The shared network core implements the same rules in UDP-NOW. A local Topic TX
-passes its identity and data over USB once; the ESP selects every live matching
-subscriber. A new Service or Action request asks the ESP to select the unique
-server. The driver never installs destinations or chooses a MAC from cached
-advertisements. Registration failures prevent admission of the affected route.
+| Operation | Destination selected by the core |
+| --- | --- |
+| Topic | All subscribers matching the name and type hashes |
+| Service request or SendGoal | The single matching server |
+| Ongoing exchange | The peer bound to the original handle |
 
-Linux retains read-only observations for ROS proxy visibility, diagnostics and
-request/Goal correlation. It may ask the ESP which MACs a Topic currently targets.
-Existing exchanges use opaque handles issued by the ESP; a handle is invalidated
-when its peer is forgotten. Driver cache expiry only affects local ROS visibility
-and never edits ESP routes or the ESP-NOW peer table. The new request's actual
-server is reported by the ESP before transmission, so stale Linux observations
-cannot redirect an exchange.
-
-The current shared core bounds discovery to 256 endpoint/MAC leases and the
-reported unicast peer capacity. If a complete advertisement cannot fit, it is
-rejected before changing its routes or registering its source. cJSON parses the
-same descriptor format on ESP-IDF and Linux; a depth limit is checked before
-parsing. Registration failure withholds the corresponding discovery/request
-notification. Expired SDK peers use bounded deletion retries rather than a busy
-loop; a persistent removal failure terminates the core so native panic/reboot
-recovery can run.
-
-Names may be relative or absolute; the YAML spelling is hashed for radio identity.
-Canonical type names such as `std_msgs/msg/String` supply the type hash. The wire
-uses one 32-bit name hash and one 32-bit type hash. Keep both equal across peers;
-namespace expansion stays on each host's local ROS graph.
+The driver sends each sample once over USB. It uses discovery observations
+for proxy visibility and diagnostics. The core reports the selected server
+before sending a request and invalidates its handle when the peer expires.
+Expiring a driver observation affects only local visibility.
 
 ## Linux driver proxies and QoS
 
-At startup the C++ driver reads endpoint definitions from YAML. Service proxy creation follows remote discovery as described below. Each entry identifies the interface by its fully qualified name, canonical ROS type and local application role.
+The driver creates local endpoints from the roles in the startup YAML.
 
 | Local application role | Endpoint created by the driver |
 | --- | --- |
@@ -50,15 +36,19 @@ At startup the C++ driver reads endpoint definitions from YAML. Service proxy cr
 | Service or Action client | Proxy server that forwards requests to the selected remote server |
 | Service or Action server | Client that calls the local application server for incoming requests |
 
-Install matching ROS interface definitions and their generated type support on both Linux hosts. Users can then add custom message, service and action types through YAML without rebuilding the driver, writing a bridge plugin or updating the firmware. Use generic `rclcpp` publishers and subscriptions for topics. For Humble-compatible Service and Action proxies, load type support by name at runtime, use ROS introspection to initialize and release message storage, and create endpoints through `rcl` and `rcl_action`. The driver shares request correlation and goal lifecycle handling across types.
+Install the same ROS types and generated type support on both hosts. The
+driver loads types by name at runtime. Topics use generic `rclcpp` endpoints.
+Service and Action proxies use introspection, `rcl` and `rcl_action`.
 
-Apply YAML QoS settings to each local ROS endpoint, using its standard ROS profile when omitted. A reliable local publisher can deliver samples received by the driver to compatible local subscribers. Across ESP-NOW, topics and Action Feedback use best-effort delivery with bounded queues. On overflow, discard the oldest pending sample for that topic or the oldest pending feedback for that goal. Wireless queue depths remain open. Lost feedback has no effect on goal state. SendGoal, CancelGoal and GetResult follow the Action lifecycle below.
+YAML QoS applies to local endpoints. Across the bridge, [Topic retries](#topic-data)
+are bounded. Action Feedback and Status use best-effort unicast. Lost updates
+do not change the goal state.
 
 ### Startup and runtime configuration
 
-The `config_file` ROS parameter selects the startup YAML. Its optional `topics`, `services` and `actions` lists default to empty. Each topic has a name, type and `directions` list containing `tx`, `rx` or both. Each service or action has a name, type and `role` of `client` or `server`. Optional `qos` and Action `feedback_qos` configure local endpoints. Driver-wide deadlines remain ROS parameters. Validate the entire configuration before activating endpoints or configuring the radio. Report the entry and reason for unknown keys, duplicate registrations, invalid QoS or missing type support. A configured application server may start later.
-
-The proposed driver management API uses two ROS services on the host:
+See the [driver reference](driver.md) for startup YAML, QoS and timing.
+UDP-NOW [transport peer services](driver.md#transport-peers) manage IP endpoints.
+The following services are proposed for editing the ROS endpoint registry.
 
 | Service | Request | Response |
 | --- | --- | --- |
@@ -67,7 +57,7 @@ The proposed driver management API uses two ROS services on the host:
 
 Build the snapshot from the active registry, including edits and configured entries awaiting discovery. Keep these management services outside the radio bridge. The driver treats the startup YAML as read-only and applies runtime edits in memory. The calling node owns persistence: it decides whether to overwrite the startup YAML, save the returned snapshot elsewhere, or discard it.
 
-For editing, identify a registration by list, fully qualified name and direction or role. Expand a bidirectional topic into two registrations before matching. A `put` creates missing registrations and merges supplied fields into matching ones, preserving omitted fields, including individual QoS policies. New entries require a type. A `remove` takes registration identifiers and removes only the selected directions or roles. Removing an absent entry succeeds. Example edit requests:
+Identify each registration by list, YAML name and direction or role. Expand a bidirectional topic into two registrations before matching. A `put` creates missing registrations and merges supplied fields into matching ones, preserving omitted fields, including individual QoS policies. New entries require a type. A `remove` takes registration identifiers and removes only the selected directions or roles. Removing an absent entry succeeds. Example edit requests:
 
 ```json
 {"op":"put","config":{"topics":[{"name":"/state","directions":["rx"],"type":"nav_msgs/msg/Odometry","qos":{"depth":5}}]}}
@@ -96,15 +86,19 @@ with the effective ROS domain as `protocol_namespace + "-" + decimal(ROS_DOMAIN_
 Use a driver restart to apply a new scope. The `discovery_timeout_sec`
 parameter configures the lease duration (default 5 seconds).
 
-Derive the ESP32 radio channel from the same effective domain ID using `channel = (ROS_DOMAIN_ID % 11) + 1`. Domains 0, 10 and 11 select channels 1, 11 and 1 respectively. Domains sharing a channel still use the full domain ID when computing their scope tags. Test the wrap at domain 11 and verify that peers on the same channel discard frames with a different scope tag.
+The radio channel is `(ROS_DOMAIN_ID % 11) + 1`. Domains 0 and 11 share
+channel 1. Each frame carries the CRC-16/CCITT-FALSE of the full UTF-8 scope
+string. Scope collisions are accepted.
 
-The two-byte scope tag is CRC-16/CCITT-FALSE over the UTF-8 scope string. Use this tag to select compatible peers. Collisions between different scope strings are accepted by design. The JSON contains only advertised interface descriptors, and the scope tag is the sole scope-matching field. CRC and scope checks provide corruption detection and filtering.
+Each advertisement renews the host lease and only the listed endpoint leases.
+The core tracks each kind, name hash, type hash and MAC against a monotonic
+clock. Omitted entries expire independently. An empty advertisement renews
+only the host. A peer remains registered while its lease is live or while
+queued traffic, an active transmission or an exchange needs it.
 
-The ESP stores an expiration time for each (endpoint kind, name hash, type hash, sender MAC) entry using its monotonic clock. Each valid advertisement adds or refreshes only the entries it contains. Entries absent from that advertisement retain their existing deadlines. Remove expired entries from topic destinations. The ESP tracks host liveness separately from endpoint leases, including empty lists. An empty list refreshes host liveness without refreshing topic entries.
-
-A removed subscription expires in the ESP naturally when its advertisements stop. Keep a discovered unicast peer while its host lease is live or a queued/in-flight transmission or reliable radio exchange still needs it. Expire endpoint routes independently. Remove an expired, unused peer through the ESP radio adapter. After restart, periodic advertisements renew entries and stale subscriptions age out.
-
-A full driver purge disables the local advertisement timer, clears stored descriptors and pending advertisements on the ESP32, and clears learned routes and unicast peers. Keep the broadcast peer for future discovery. Resume advertising only after explicit configuration. Clearing learned peers alone is also available as a separate operation. The USB query, configuration and purge operations are described in the [Spinel profile](usb-protocol.md). The driver issues explicit session purge/configuration commands, but never peer INSERT/REMOVE commands as part of discovery.
+A full purge disables advertising and clears descriptors, queued advertisements,
+routes and unicast peers. The broadcast peer stays registered. The
+[Spinel profile](usb-protocol.md) also supports a separate route purge.
 
 ## Trust model
 
@@ -139,50 +133,45 @@ Feedback and Status payloads begin with the 4-byte Action name hash and 4-byte A
 
 CRC-16/CCITT-FALSE uses polynomial `0x1021`, initial value `0xFFFF`, no input/output reflection, and final XOR `0x0000`. The check value for ASCII `123456789` is `0x29B1`. Use the same definition for the scope hash and frame CRC.
 
-An example complete JSON document is:
+The core emits compact UTF-8 JSON. Each entry contains the CRC-32/ISO-HDLC
+of the exact YAML name and canonical type, each as eight lowercase hex digits.
+For example, `state` and `/state` have different hashes. Namespace expansion
+applies only to local ROS names. Hash collisions are accepted.
 
 ```json
-{"topics":[{"name_hash":"12345678","type_hash":"abcdef01"}]}
+{"topics":[{"name_hash":"12345678","type_hash":"abcdef01"}],"services":[],"actions":[]}
 ```
 
-Both hashes provisionally use CRC-32/ISO-HDLC over UTF-8. Hash the fully qualified topic name for `name_hash` and the canonical type name, for example `std_msgs/msg/String`, for `type_hash`. Parameters are polynomial `0x04C11DB7`, initial value `0xFFFFFFFF`, reflected input/output, and final XOR `0xFFFFFFFF`. Its check value for ASCII `123456789` is `0xCBF43926`. Both drivers compute these hashes from their YAML configuration after resolving topic names and namespaces. Each JSON hash value is exactly eight lowercase hexadecimal digits, representing four binary bytes. The example values above are illustrative. Different names can produce identical hashes. Interface definition compatibility remains a separate concern because the name hash does not cover message fields.
-
-Collisions in the (topic-name hash, type hash) pair are accepted by design for the intended deployment scale. Match routes using this pair without exchanging the original names for collision verification.
-
-Unknown optional JSON keys may be ignored. Required fields and their types must be validated. `{"topics":[]}` is a valid advertisement.
+The example uses placeholder hashes. CRC-32 uses polynomial `0x04C11DB7`, initial value and final
+XOR `0xFFFFFFFF`, and reflected input and output. The check value for
+`123456789` is `0xCBF43926`. Receivers accept omitted groups and ignore
+unknown optional fields. An empty `{"topics":[]}` is valid.
 
 ## Advertisement scheduling and validation
 
-Whenever the radio is free, the ESP32 selects one frame by priority. A due advertisement takes first priority when advertising is enabled, followed by a pending radio ACK, then ordinary data (including retries). Finish an in-flight frame before selecting again. Coalesce missed advertisement ticks into one due frame and advance the round-robin cursor only for the advertisement sent. ACKs are event-driven and may exceed 1 Hz.
+The core queues up to 50 transmissions. After each completion, it selects
+the next frame in this order.
 
-Among ordinary data frames, give Service and Action requests, responses and retries priority over Topic, Feedback and Status frames. While both groups have queued data, send at most N consecutive frames from the first group before serving one from the second. Serve either group immediately when it alone has work. Recheck advertisement and ACK priority before every transmission.
+1. Due advertisement
+2. Pending ACK
+3. Service or Action request, response or retry
+4. Topic, Feedback or Status
 
-The driver exposes discovery expiry, per-exchange response deadlines, remote Action server recovery time and result retention as ROS parameters. An exchange deadline applies to one request and places no limit on goal execution time. All peers use common firmware settings for the radio ACK timeout, retry limit, duplicate-record retention, queue capacities and burst limit N. Size duplicate retention to cover the final possible retry plus a delay margin.
+When both data groups have work, the core sends at most four exchanges
+before serving a stream frame. ACKs are event-driven and can exceed 1 Hz.
+Missed advertisement ticks coalesce into one transmission.
 
-Choose firmware values by measuring latency, drops and memory use under simultaneous Topic and Service traffic. Verify the burst limit with retries present and both groups backlogged, and verify uninterrupted service when only one group has traffic. Inspect queue depths and drop counters through `ESPNOW_STATS` and check the asynchronous notification on retry exhaustion.
-
-Test with ordinary data queued and multiple ACKs arriving per second. Make an advertisement due during a data transmission and verify that the frame finishes, one advertisement goes next, and pending ACKs precede further data. Simulate several missed ticks and verify a single advertisement followed by the waiting ACK.
-
-The fixed header and CRC occupy 14 bytes. The ESP32 reports its usable ESP-NOW frame size to the driver. On each local 1 Hz tick, the ESP32 appends whole topic descriptions from the round-robin queue while the final encoded JSON plus 14 bytes fits. Count UTF-8 bytes, JSON syntax, and optional keys when checking size. Leave the first topic that does not fit for the next tick and stop after at most one pass through the queue. Each packet is valid independently.
-
-A topic that cannot fit even by itself is an error. The driver reports the offending entry without truncating it. The ESP32 independently rejects an oversized description packet supplied over USB and returns a description-receipt error to the driver. Use the [USB profile](usb-protocol.md) for error reporting and the device-reported datagram limit for validation.
-
-Compute the full advertisement cycle time from the resulting batches. The configured expiry must exceed that cycle with margin for scheduling delay and packet loss. Report incompatible settings before starting the experiment. The provisional 5-second default must be reviewed when the topic set changes.
-
-Verify the scope tag, function code, exact frame length, CRC, and agreement between the advertised MAC and actual radio source before processing JSON. Validate the entire JSON and required topic fields before updating state. Repeated valid advertisements refresh the same entries. Bound the learned entry count and report capacity exhaustion.
+Validate scope, function, length, CRC and radio source before accepting an
+advertisement. The shared parser checks JSON depth and validates all descriptors
+before merging any leases. Inspect queue depths and drops through `ESPNOW_STATS`.
 
 ## Packet capacity
 
-Budget 1,470 bytes per ESP-NOW v2 packet. Early ESP-IDF 5.4 releases used 1,490, corrected to 1,470 in 5.4.2. The runtime firmware limit still governs. See the [Espressif FAQ](https://github.com/espressif/esp-faq/blob/master/docs/en/application-solution/esp-now.rst).
-
-With compact JSON, the two keys shown above, and no optional metadata, a nonempty packet occupies `26 + 48 * topic_count` bytes including the 14-byte header/CRC. Topic-name and type-name lengths do not affect packet size. Whitespace and optional keys consume additional capacity.
-
-| Packet budget | Topics per packet | Bytes used | Bytes needed for one more topic |
-| --- | --- | --- | --- |
-| 1,470 (v2) | 30 | 1,466 | 1,514 |
-| 250 (v1) | 4 | 218 | 266 |
-
-A single topic needs 74 bytes and an empty advertisement needs 27 bytes. Each four-byte hash occupies eight hexadecimal characters in JSON. Always pack by actual serialized byte length.
+A 1,470-byte frame includes 14 bytes of header and CRC. The core sends up to
+29 complete descriptors per tick across the three JSON arrays and resumes
+at the next descriptor on the following tick. Each frame stands alone.
+For a nonempty list of N descriptors, allow more than `ceil(N / 29)` seconds
+for discovery expiry, with margin for jitter and packet loss.
 
 ## Application data frame limit
 
@@ -261,15 +250,13 @@ On Humble and Jazzy, build the driver first, then install an independent interfa
 
 ## Service and Action discovery
 
-YAML selects which local Service and Action servers are eligible for advertisement. Include a descriptor only while the driver detects a matching application server on its local ROS graph. Exclude the driver's own proxies. When the last matching server disappears, remove its descriptor from the ESP32 configuration. Remote peers age out the previous advertisement at its existing deadline. If the driver freezes before updating the configuration, the ESP32 continues its autonomous 1 Hz broadcasts and pending calls remain bounded by their deadlines.
+The driver advertises configured servers while a matching local application
+server is visible. It excludes its own proxies and updates the radio when the
+set changes. If the driver stalls, the radio continues advertising the last set.
 
-Test both interface kinds by starting the driver first, then starting, stopping and restarting the application server. Verify descriptor addition, removal, remote expiry and rediscovery. With an unchanged descriptor set, confirm that broadcasts continue without periodic USB configuration writes.
-
-Service and Action servers advertise their name/type hash pairs through the periodic broadcast mechanism, using separate `services` and `actions` arrays. Match and expire entries by interface kind, name hash, type hash, and sender MAC. Requests and action exchanges use unicast to the discovered server. Detailed payload schemas and forwarding procedures remain to be specified.
-
-If multiple live MACs advertise the same Service or Action name/type hash pair, report an ERROR and block new requests for that interface. Repeated advertisements from the same MAC refresh its entry. Resume new requests when expiration or purge followed by rediscovery leaves exactly one live server. Use distinct fully qualified names for servers on different robots.
-
-Keep existing requests and goals associated with their original server MAC. A duplicate advertisement must not redirect or resend them to another server. Track their outcomes through the existing exchange or timeout handling. Timeout values and retry limits remain open.
+Each server appears in `services` or `actions`. Multiple matching MACs trigger
+an error and block new calls until one server remains. Existing calls and
+goals stay bound to their original server.
 
 ### Local Service proxy availability
 
@@ -291,17 +278,11 @@ Each transmitting ESP32 retries a request or response with the original ID
 every 100 ms, for up to four attempts including the initial send. A matching
 radio ACK stops retries. After validating the frame, the receiving ESP32 checks for a live duplicate record keyed by source MAC, request ID and request/response kind. On a match, repeat the ACK without queuing another copy, even under load.
 
-For a new ID, check current duplicate-table occupancy before insertion, counting only unexpired records. If more than 80% of slots are occupied or the queue to Linux is full, discard the frame without recording it or sending an ACK. Otherwise, reserve a record and enqueue the frame together, then send the ACK. Keep accepted records through the sender's retry window plus a delay margin. A queue ACK ends radio retries for that frame. The originating driver still waits for the ROS response.
-
-The shared receive-side duplicate cache has a nominal capacity of 128 entries
-across all peers and Service/Action request/response kinds. Keep records for two
-seconds. New IDs are admitted only while current occupancy is at most 80%:
-103 records can be retained, and the 104th new ID is left unacknowledged until
-space becomes available. Existing duplicates still receive ACKs without another
-Linux delivery. Do not evict live records to admit new IDs. Capacity is a count
-limit, not an up-front allocation of all entries.
-
-Test with ten slots and room in the Linux queue. At eight live records, accept a ninth. At nine, re-ACK a duplicate without redelivery and leave a new ID unacknowledged. After one record expires, verify that retrying the new ID enqueues it exactly once.
+The receiver shares 128 duplicate records across all Service and Action
+requests and responses. Each record lasts two seconds. Admit a new ID only
+when occupancy is at most 80% and the Linux queue has room. This admits the
+103rd record and rejects the 104th without an ACK. A radio ACK confirms queue
+admission. The driver still waits for the ROS response.
 
 On retry exhaustion the ESP32 emits a timeout notification over USB. The
 driver diagnostic for that notification remains pending. The ROS exchange

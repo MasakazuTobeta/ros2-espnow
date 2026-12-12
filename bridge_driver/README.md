@@ -16,8 +16,7 @@ ros2 run bridge_driver driver --ros-args \
 
 Use the PTY printed by UDP-NOW or the verified hardware device path. Relative
 YAML names resolve under the Node namespace and share their wire identity across
-namespaces. Install
-the ROS interface packages referenced by the YAML on each participating host.
+namespaces. Install the referenced ROS interface packages on both hosts.
 See the [driver reference](../docs/driver.md) for configuration, QoS and lifecycle
 behavior.
 
@@ -27,6 +26,9 @@ behavior.
 | --- | --- | --- |
 | `~/set_bootloader` | `std_srvs/srv/SetBool` | `true` enters BOOT, `false` returns to execution and restores configuration. |
 | `~/get_connection_state` | `std_srvs/srv/Trigger` | Returns JSON in `message`, including port presence, BOOT state and MAC. |
+
+Use the [transport peer services](../docs/driver.md#transport-peers) to list
+or edit UDP-NOW endpoints while the driver runs.
 
 Mode switching requires esptool 4.x, configured with `esptool_path`.
 Service fields, examples and recovery behavior are in the

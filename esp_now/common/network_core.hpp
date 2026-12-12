@@ -150,11 +150,20 @@ private:
             acknowledge(source, frame);
         } else if (frame.function == acknowledged_topic_code) {
             receive_topic(source, wire, frame);
-        } else if (request_code(frame.function) || response_code(frame.function)) {
+        } else if (is_exchange(frame.function)) {
             if (!learn_peer(source)) { ++rx_drops_; return; }
             reliable_receive(source, wire, frame);
         } else forward(source, wire, false);
     }
+    enum Queue { advertisements, acknowledgments, exchanges, streams, queue_count };
+    static constexpr std::size_t tx_capacity = 50;
+    static constexpr uint64_t queue_timeout_ms = 500;
+    static constexpr std::size_t pending_exchange_limit = 50;
+    static constexpr uint64_t exchange_retry_ms = 100;
+    static constexpr unsigned exchange_attempt_limit = 4;
+    static constexpr unsigned exchange_burst_limit = 4;
+    static constexpr std::size_t descriptors_per_advertisement = 29;
+
     using Wire = std::shared_ptr<const Bytes>;
     struct Pending { Bytes mac; Wire wire; Bytes id; bool response; uint64_t due; unsigned attempts; };
     static constexpr std::size_t topic_pending_limit = 128;
@@ -456,7 +465,7 @@ private:
         if (!apply_scope(channel, scope)) { status(header, 1); return; }
         configuration_ = value;
         enabled_ = enabled;
-        if (!enabled_) transmissions_[0].clear();
+        if (!enabled_) transmissions_[advertisements].clear();
         channel_ = channel;
         scope_ = scope;
         cursor_ = 0;
@@ -545,13 +554,26 @@ private:
         for (const auto &queue : transmissions_) count += queue.size();
         return count;
     }
-    unsigned priority(ByteView wire)
+    static Queue priority(ByteView wire)
     {
-        auto code = uint16_t(wire.at(2)) << 8 | wire.at(3);
-        if (code == advertisement_code) return 0;
-        if (ack_code(code)) return 1;
-        if (request_code(code) || response_code(code)) return 2;
-        return 3;
+        const auto code = uint16_t(wire.at(2)) << 8 | wire.at(3);
+        if (code == advertisement_code) return advertisements;
+        if (ack_code(code)) return acknowledgments;
+        if (is_exchange(code)) return exchanges;
+        return streams;
+    }
+    Queue next_group()
+    {
+        if (!transmissions_[advertisements].empty()) return advertisements;
+        if (!transmissions_[acknowledgments].empty()) return acknowledgments;
+        const bool stream_waiting = !transmissions_[streams].empty();
+        if (!transmissions_[exchanges].empty() && (!stream_waiting || burst_ < exchange_burst_limit)) {
+            ++burst_;
+            return exchanges;
+        }
+        if (!stream_waiting) return queue_count;
+        burst_ = 0;
+        return streams;
     }
     bool send(const Bytes &mac, Bytes wire)
     {
@@ -559,9 +581,9 @@ private:
     }
     bool send(const Bytes &mac, const Wire &wire, uint8_t header = 0, const Bytes &topic_key = {})
     {
+        if (queue_size() >= tx_capacity) { ++tx_drops_; return false; }
         auto group = priority(bytes_view(*wire));
-        if (queue_size() >= 50) { ++tx_drops_; return false; }
-        transmissions_[group].push_back({mac, wire, header, header ? now_ + 500 : UINT64_MAX,
+        transmissions_[group].push_back({mac, wire, header, header ? now_ + queue_timeout_ms : UINT64_MAX,
                                          nullptr, topic_key});
         return true;
     }
@@ -574,7 +596,7 @@ private:
     {
         if (radio_inflight_) return;
         auto group = next_group();
-        if (group == 4) return;
+        if (group == queue_count) return;
         auto entry = std::move(transmissions_[group].front());
         transmissions_[group].pop_front();
         if (entry.final_topic_retry && !valid_final_retry(entry)) { ++tx_drops_; return; }
@@ -662,8 +684,8 @@ private:
                 key = exchange_key(mac, id, false);
                 topic_pending_.emplace(key, TopicPending{mac, owned_wire, timing, stream});
             }
-            auto expires = std::min(now_ + 500, timing.expires);
-            transmissions_[3].push_back({mac, owned_wire, 0, expires, &*fanout_, std::move(key)});
+            auto expires = std::min(now_ + queue_timeout_ms, timing.expires);
+            transmissions_[streams].push_back({mac, owned_wire, 0, expires, &*fanout_, std::move(key)});
         }
     }
     unsigned prepare_topic(uint64_t stream, ByteView id, const std::set<Bytes> &destinations)
@@ -676,13 +698,13 @@ private:
         auto final = take_final_topic_retries(stream, destinations);
         if (destinations.empty()) return 0;
         const auto needed = queue_size() + destinations.size();
-        if (needed > 50 ||
+        if (needed > tx_capacity ||
             (!id.empty() && topic_pending_.size() + destinations.size() > topic_pending_limit)) {
             tx_drops_ += destinations.size();
             return 12;
         }
-        const auto slots = std::min(final.size(), 50 - needed);
-        for (std::size_t i = 0; i < slots; ++i) transmissions_[3].push_back(std::move(final[i]));
+        const auto slots = std::min(final.size(), tx_capacity - needed);
+        for (std::size_t i = 0; i < slots; ++i) transmissions_[streams].push_back(std::move(final[i]));
         return 0;
     }
     std::vector<Transmission> take_final_topic_retries(uint64_t stream, const std::set<Bytes> &destinations)
@@ -692,7 +714,7 @@ private:
         for (auto it = topic_pending_.begin(); it != topic_pending_.end();) {
             const auto &sample = it->second;
             if (sample.stream != stream || !sample.attempts) { ++it; continue; }
-            const auto expires = std::min(now_ + 500, sample.timing.expires);
+            const auto expires = std::min(now_ + queue_timeout_ms, sample.timing.expires);
             if (eligible_final_retry(sample, expires, destinations))
                 final.push_back({sample.mac, sample.wire, 0, expires, nullptr, {}, true});
             it = topic_pending_.erase(it);
@@ -709,7 +731,7 @@ private:
     }
     void remove_stale_topic_retries()
     {
-        auto &queue = transmissions_[3];
+        auto &queue = transmissions_[streams];
         queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const Transmission &entry) {
             return !entry.fanout && !entry.topic_key.empty() && !topic_pending_.count(entry.topic_key);
         }), queue.end());
@@ -718,14 +740,14 @@ private:
                          ByteView wire, const RadioFrame &frame)
     {
         if (destinations.size() != 1) { status(header, destinations.empty() ? 13 : 12); return; }
-        if (queue_size() >= 50 || !reliable_capacity(frame)) { status(header, 12); return; }
-        auto mac = *destinations.begin();
+        if (queue_size() >= tx_capacity ||
+            (is_exchange(frame.function) && pending_.size() >= pending_exchange_limit)) {
+            status(header, 12);
+            return;
+        }
+        const auto &mac = *destinations.begin();
         if (!handle && !selected(mac, frame)) { status(header, 12); return; }
         submit(header, mac, wire, frame);
-    }
-    bool reliable_capacity(const RadioFrame &frame) const
-    {
-        return !(request_code(frame.function) || response_code(frame.function)) || pending_.size() < 50;
     }
     bool selected(const Bytes &mac, const RadioFrame &frame)
     {
@@ -735,17 +757,6 @@ private:
         number(value, learned_.at(mac).handle, 4);
         number(value, frame.function, 2);
         return serial_message(selected_property, value);
-    }
-    unsigned next_group()
-    {
-        if (!transmissions_[0].empty()) return 0;
-        if (!transmissions_[1].empty()) return 1;
-        if (!transmissions_[2].empty() && (burst_ < 4 || transmissions_[3].empty())) {
-            ++burst_;
-            return 2;
-        }
-        if (!transmissions_[3].empty()) { burst_ = 0; return 3; }
-        return 4;
     }
     void transmit(uint8_t header, ByteView value)
     {
@@ -766,24 +777,23 @@ private:
     }
     void submit(uint8_t header, const Bytes &mac, ByteView wire, const RadioFrame &frame)
     {
-        if (request_code(frame.function) || response_code(frame.function)) {
-            if (frame.payload.size() < 8) { status(header, 3); return; }
-            if (pending_.size() >= 50) { status(header, 12); return; }
-        }
-        if (queue_size() >= 50) {
+        const bool reliable = is_exchange(frame.function);
+        if (reliable && frame.payload.size() < 8) { status(header, 3); return; }
+        if (reliable && pending_.size() >= pending_exchange_limit) { status(header, 12); return; }
+        if (queue_size() >= tx_capacity) {
             ++tx_drops_;
             status(header, 12);
             return;
         }
         auto owned_wire = std::make_shared<const Bytes>(wire.begin(), wire.end());
         if (!send(mac, owned_wire, header)) { status(header, 12); return; }
-        if (request_code(frame.function) || response_code(frame.function)) track(mac, owned_wire, frame);
+        if (reliable) track(mac, owned_wire, frame);
     }
     void track(const Bytes &mac, const Wire &wire, const RadioFrame &frame)
     {
         Bytes id(frame.payload.begin(), frame.payload.begin() + 8);
         bool response = response_code(frame.function);
-        pending_[exchange_key(mac, id, response)] = {mac, wire, id, response, now_ + 100, 1};
+        pending_[exchange_key(mac, id, response)] = {mac, wire, id, response, now_ + exchange_retry_ms, 1};
     }
     bool forward(const Bytes &source, ByteView wire, bool advertisement)
     {
@@ -835,13 +845,13 @@ private:
     {
         if (frame.payload.size() < 16) throw std::out_of_range("Topic sample header");
         if (!learn_peer(source)) { ++rx_drops_; return; }
-        auto id = frame.payload.substr(0, 8);
         Reader reader(frame.payload);
         const auto session = uint32_t(reader.number(4, true));
         const auto sequence = uint32_t(reader.number(4, true));
-        TopicSource stream{Reader(bytes_view(source)).number(6, true), reader.number(8, true), session};
-        if (accept_topic(stream, sequence, source, wire))
-            send(source, radio_frame(scope_, topic_ack, mac_, Bytes(id.begin(), id.end())));
+        const auto hashes = reader.number(8, true);
+        const TopicSource stream{Reader(source).number(6, true), hashes, session};
+        if (!accept_topic(stream, sequence, source, wire)) return;
+        send(source, radio_frame(scope_, topic_ack, mac_, Reader(frame.payload).take(8)));
     }
     bool accept_topic(const TopicSource &stream, uint32_t sequence, const Bytes &source, ByteView wire)
     {
@@ -914,7 +924,7 @@ private:
         for (auto it = pending_.begin(); it != pending_.end();) {
             auto &entry = it->second;
             if (entry.due > now_) { ++it; continue; }
-            if (entry.attempts >= 4) {
+            if (entry.attempts >= exchange_attempt_limit) {
                 Bytes event = entry.mac;
                 event.insert(event.end(), entry.id.begin(), entry.id.end());
                 event.push_back(entry.response);
@@ -922,7 +932,7 @@ private:
                 it = pending_.erase(it);
             } else {
                 send(entry.mac, entry.wire);
-                entry.due = now_ + 100;
+                entry.due = now_ + exchange_retry_ms;
                 ++entry.attempts;
                 ++it;
             }
@@ -930,8 +940,7 @@ private:
     }
     std::string descriptor(std::size_t index)
     {
-        Reader reader(configuration_);
-        reader.take(index + 1);
+        Reader reader(bytes_view(configuration_).substr(index + 1));
         auto name = reader.number(4);
         auto type = reader.number(4);
         std::ostringstream out;
@@ -942,8 +951,8 @@ private:
     void advertise()
     {
         const std::size_t count = (configuration_.size() - 4) / 9;
-        std::vector<std::string> groups(3);
-        for (std::size_t n = 0; n < std::min(count, std::size_t(29)); ++n) {
+        std::array<std::string, 3> groups;
+        for (std::size_t n = 0; n < std::min(count, descriptors_per_advertisement); ++n) {
             auto index = 4 + cursor_ * 9;
             auto &group = groups[configuration_[index]];
             if (!group.empty()) group += ",";
@@ -955,7 +964,7 @@ private:
         send(broadcast, radio_frame(scope_, advertisement_code, mac_, Bytes(json.begin(), json.end())));
     }
 
-    std::array<std::deque<Transmission>, 4> transmissions_;
+    std::array<std::deque<Transmission>, queue_count> transmissions_;
     unsigned burst_ = 0;
     Bytes mac_;
     Radio radio_;
