@@ -250,6 +250,43 @@ void retry_deadline_after_idle()
     require(sends == 2 && core.next_deadline() == 9200);
 }
 
+void mixed_rpc_receipts()
+{
+    const bridge::Bytes local{2,0,0,0,0,1}, a{2,0,0,0,0,2}, b{2,0,0,0,0,3};
+    unsigned forwarded = 0, acks = 0;
+    bool serial_ready = true;
+    bridge::NetworkCore core(local, [&](const auto &, const auto &) { ++acks; return true; },
+        [&](const auto &) { if (!serial_ready) return false; ++forwarded; return true; });
+    auto receive = [&](uint64_t id, const auto &source, uint16_t function, uint64_t now = 0) {
+        core.update_time(now);
+        bridge::Bytes payload;
+        bridge::number(payload, id, 8, true);
+        core.receive(source, bridge::radio_frame(0, function, source, payload));
+        core.tick(now);
+    };
+    const auto request = bridge::service_request;
+    const uint16_t operations[] = {request, bridge::send_goal_request,
+                                   bridge::cancel_goal_request, bridge::get_result_request};
+    for (unsigned id = 1; id < 1500; ++id) receive(id, a, operations[id % 4]);
+    require(forwarded == 1499 && acks == 1499);
+    receive(63, a, bridge::get_result_request, 500);
+    receive(64, a, request, 501);
+    require(forwarded == 1499 && acks == 1501);
+    serial_ready = false;
+    receive(0, a, request, 502);
+    require(forwarded == 1499 && acks == 1501);
+    serial_ready = true;
+    receive(0, a, request, 503);
+    receive(0, b, request, 503);
+    receive(0, a, bridge::service_response, 503);
+    receive(1ULL << 32, a, request, 503);
+    require(forwarded == 1503 && acks == 1505);
+    receive(0, a, request, 2000);
+    require(forwarded == 1503 && acks == 1506);
+    receive(0, a, request, 2503);
+    require(forwarded == 1504 && acks == 1507);
+}
+
 void duplicate_cache_admission()
 {
     static_assert(bridge::duplicate_capacity == 128);
@@ -264,16 +301,18 @@ void duplicate_cache_admission()
         core.receive(peer, bridge::radio_frame(0, 0x301, peer, payload));
         core.tick(now);
     };
-    for (unsigned id = 0; id < 104; ++id) receive(id);
+    for (unsigned id = 0; id < 104; ++id) receive(id * 64);
     require(forwarded == 103 && acks == 103);
     receive(0, 1999);
     require(forwarded == 103 && acks == 104);
-    receive(103, 1999);
+    receive(103 * 64, 1999);
     require(forwarded == 103 && acks == 104);
-    receive(103, 2000);
+    receive(1, 1999);  // An unseen ID fits in an existing block.
     require(forwarded == 104 && acks == 105);
-    receive(103, 2000);
-    require(forwarded == 104 && acks == 106);
+    receive(103 * 64, 2000);
+    require(forwarded == 105 && acks == 106);
+    receive(103 * 64, 2000);
+    require(forwarded == 105 && acks == 107);
 }
 
 void wrong_ack_leaves_exchange_bounded()
@@ -413,6 +452,7 @@ int main()
     radio_payload_borrows_the_frame();
     idle_deadlines();
     retry_deadline_after_idle();
+    mixed_rpc_receipts();
     duplicate_cache_admission();
     wrong_ack_leaves_exchange_bounded();
     serial_backpressure_allows_a_reliable_retry();

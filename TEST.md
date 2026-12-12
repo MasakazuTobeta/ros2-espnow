@@ -63,11 +63,13 @@ suites for every target ROS distribution.
 | USB and configuration | Incomplete notifications, throttled error bursts, queue overflow, rejected PHY settings, USB timeout, configuration replay and delayed notifications from the previous connection. |
 | Topic routing | Oversized data, damaged frames, unmatched scope, source, name and type, and reflection suppression for identical samples. |
 | Service and Action | A missing reply, wrong peer, unrelated operation or ID, duplicate reply, competing servers, and cancellation that is outside the supported scope. |
+| UDP-NOW peer edits | Hold a remote Service response while adding and removing an unrelated endpoint. Verify the pending and next calls each execute once and the driver retains its serial connection. |
 | Mixed load | Saturate the outbound RPC table with Service and Action calls while Topic and diagnostics continue, and saturate the inbound RPC table while the application is stalled. |
 | Shared radio core | Serial backpressure followed by a reliable retry, mismatched ACKs, bounded retry exhaustion and subsequent transmission. Consecutive header-only and empty advertisement inputs exercise rejection counters and valid RPC and USB progress without using a radio or socket. |
 | Repeated broadcast advertisements | A third peer sends 24 valid announcements at up to 10 Hz while the other two exchange tagged Topic traffic and query USB state. UDP-NOW runs this on loopback in CI. |
 
-The proxy tests use a scripted NCP on a Linux PTY. For faults with an ERROR
+Scripted NCP tests use a Linux PTY. The peer edit test uses two UDP-NOW instances.
+For faults with an ERROR
 diagnostic, check the reason and require a valid follow-up operation within a
 deadline while the original process stays alive. For intentionally filtered
 traffic, check for no delivery or forwarding. For rejected ROS requests,
@@ -120,14 +122,15 @@ the USB JTAG/serial product description and a MAC-formatted serial number. It
 excludes devices open by accessible host processes or mapped into running Docker
 containers. Detection is best effort; keep test devices dedicated to this suite.
 Only devices returning the matching MAC and native Spinel radio profile are used.
-The profile must support ESP-owned routed encoding 2 and the common PHY-rate
+The profile must support ESP-owned routed encoding 4 and the common PHY-rate
 property; older installed firmware
 is skipped and must be upgraded separately.
 With fewer than two eligible devices, the hardware case is skipped. No hardware
 is needed for the remaining root tests or CI.
 
 The automatic case checks maximum-length escaped frames, oversized-frame
-rejection, 1 Hz advertisements, and ROS Topic, Service and Action forwarding
+rejection, 1 Hz advertisements, Feedback replay and retry exhaustion,
+and ROS Topic, Service and Action forwarding
 (including cancellation). It runs
 in Docker with `--network none` and localhost-only ROS discovery, retaining
 results under `.runtime/hardware-tests/`. Raw-radio checks restore configuration

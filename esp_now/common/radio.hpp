@@ -45,7 +45,7 @@ constexpr uint16_t native_peer_capacity = 19;
 
 constexpr uint16_t advertisement_code = 0x101;
 constexpr uint16_t topic_code = 0x201;
-constexpr uint8_t routed_encoding_version = 3;
+constexpr uint8_t routed_encoding_version = 4;
 constexpr uint16_t acknowledged_topic_code = 0x202;
 constexpr uint8_t default_topic_retry_ms = 10;
 constexpr uint16_t service_request = 0x301;
@@ -58,6 +58,7 @@ constexpr uint16_t get_result_request = 0x405;
 constexpr uint16_t get_result_response = 0x406;
 constexpr uint16_t feedback_code = 0x410;
 constexpr uint16_t status_code = 0x411;
+constexpr uint16_t acknowledged_feedback_code = 0x412;
 constexpr uint16_t request_ack = 0x501;
 constexpr uint16_t response_ack = 0x502;
 constexpr uint16_t topic_ack = 0x503;
@@ -134,6 +135,10 @@ inline bool is_exchange(uint16_t code)
 inline bool ack_code(uint16_t code)
 {
     return code == request_ack || code == response_ack || code == topic_ack;
+}
+inline bool acknowledged_sample(uint16_t code)
+{
+    return code == acknowledged_topic_code || code == acknowledged_feedback_code;
 }
 inline bool topic_data_code(uint16_t code)
 {

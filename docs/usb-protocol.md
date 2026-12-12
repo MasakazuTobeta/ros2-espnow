@@ -40,7 +40,7 @@ Use standard Spinel property commands and value encoding. The IDs below are prov
 | ESPNOW_STATS | 2000003 | GET → IS | Channel (u8), TX and RX queue depths (u16 each), then five u32 counters since boot: TX successes, TX failures, RX frames, TX drops and RX drops. |
 | ESPNOW_STREAM | 2000004 | SET for TX, unsolicited IS for RX | TX carries destination MAC, byte length (u16) and datagram. RX carries actual source MAC, destination MAC, RSSI (i8), byte length (u16) and datagram. |
 | ESPNOW_ACK_TIMEOUT | 2000005 | Unsolicited IS | Destination MAC, original bridge request ID (8 bytes unchanged), request/response kind (u8). |
-| ESPNOW_ROUTED_STREAM | 2000006 | GET, SET, unsolicited IS | GET returns encoding version (u8, 3). TX: ESP-issued handle (u32; zero requests discovery), datagram length (u16), radio datagram. Routed RX: source handle (u32), then the legacy STREAM RX fields. |
+| ESPNOW_ROUTED_STREAM | 2000006 | GET, SET, unsolicited IS | GET returns encoding version (u8, 4). TX: ESP-issued handle (u32; zero requests discovery), datagram length (u16), radio datagram. Routed RX: source handle (u32), then the legacy STREAM RX fields. |
 | ESPNOW_DISCOVERY_CONFIG | 2000007 | GET, SET | Advertisement lease (positive u32 milliseconds), routed-RX notifications (bool). The driver installs this after route purge. |
 | ESPNOW_ROUTE_SELECTED | 2000008 | Unsolicited IS | Request ID (8 bytes), selected MAC, issued handle (u32), operation (u16). Emitted before admitting a newly routed Service or SendGoal transmission. |
 | ESPNOW_ROUTES | 2000009 | GET → IS, empty SET | GET request: kind (u8), name hash (u32 BE), type hash (u32 BE). Reply: count (u8), then MAC, issued handle (u32), remaining route lease (u32 ms) per recipient. Empty SET purges learned routes, contexts and unicast peers, preserving RX encoding and local advertisements. |
@@ -102,17 +102,17 @@ precedence. The driver does not replay the full batch. The ESP handles
 [Topic ACKs and retries](discovery.md#topic-data) per recipient after the
 initial attempts.
 
-For a finite-lifespan acknowledged Topic, append the one-byte retry interval
+For a finite-lifespan acknowledged Topic or Feedback sample, append the one-byte retry interval
 and the four-byte remaining lifespan in milliseconds, little-endian, after the
 routed datagram. The datagram length excludes the trailer. The driver encodes
 the remaining lifetime immediately before the first USB write. The ESP starts
 that budget when it accepts the command and skips expired queued attempts.
 This extension needs an updated sender-side driver and ESP or UDP-NOW.
 
-Upgrade the C++ driver, ESP firmware and UDP-NOW together for routed encoding 3.
+Upgrade the C++ driver, ESP firmware and UDP-NOW together for routed encoding 4.
 The driver refuses forwarding with older routed encodings and never falls back
-to Linux MAC selection. The acknowledged Topic datagram requires firmware and
-drivers that support its new function code at both ends.
+to Linux MAC selection. Version 4 adds acknowledged Feedback using the Topic retry trailer.
+Upgrade both ends before sending Feedback.
 Legacy STREAM remains available for older hosts and explicit low-level tests.
 The legacy PEERS purge resets routed-RX mode for old hosts. The current driver
 uses ROUTES purge, which preserves encoding so discovery can resume autonomously.

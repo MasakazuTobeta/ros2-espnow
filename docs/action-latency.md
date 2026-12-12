@@ -89,3 +89,43 @@ In a separate run with zero Action idle time, normal Goal acceptance measured
 Service control. Goal acceptance in the cancellation workload had a 106.95 ms
 p95, and Cancel response had a 108.76 ms p95. This run also completed without
 loss or duplicate delivery. It represents a burst of multiple RPCs per goal.
+
+## UDP-NOW burst test
+
+Two isolated Jazzy containers on separate Wi-Fi hosts ran a single-threaded
+Fibonacci client and server. Alternate immediate success with one Feedback
+and cancellation by UUID. Request the result after acceptance or cancellation.
+Run 100 goals with 50 ms idle, wait 2.25 seconds, then run 140 without idle.
+Use the client clock and exclude the first ten goals of each phase from timings.
+
+With the original per-ID history (`2a172dc`), both runs timed out waiting
+four seconds for Cancel on burst goal 42. This is RPC 104, the first beyond
+the admission limit. With [bitmap receipts](discovery.md), both runs completed
+all 240 goals with one server execution each. The retry interval stayed at
+100 ms. Before Feedback ACKs, the two burst runs delivered 138 of 140 expected Feedback callbacks.
+
+| Burst metric (ms) | Direct ROS median / p95 | UDP-NOW median / p95 |
+| --- | ---: | ---: |
+| SendGoal | 4.44 / 6.58 | 4.56 / 7.61 |
+| SendGoal start to first Feedback | 6.78 / 9.89 | 8.00 / 10.92 |
+| CancelGoal | 6.03 / 9.00 | 7.17 / 9.90 |
+| GetResult | 4.23 / 8.19 | 4.72 / 7.24 |
+
+Direct ROS used one run. UDP-NOW pooled two runs. Feedback timing includes
+only observed callbacks and includes the outbound Goal path. These are
+two-host measurements with Wi-Fi jitter. The repeatable improvement was
+burst completion.
+
+## Acknowledged Feedback on ESP-NOW
+
+On 2026-12-12, two XIAO ESP32-C6 boards at 1 Mbps ran routed encoding 4
+with Jazzy and localhost-only Fast DDS. Run `measure_latency.py` with
+`--domain 76 --warmup 5 --topic-samples 30 --topic-interval 0.02
+--service-samples 20 --action-samples 60 --action-interval 0`.
+
+Matching server publish events to client callbacks by Goal UUID across 60
+normal and 60 canceled goals gave 120 unique Feedback deliveries, zero missing
+and zero duplicates. Median / p95 delivery was 3.21 / 7.01 ms over ESP-NOW
+and 0.18 / 0.45 ms over direct ROS. In a separate radio test, replaying a
+sample delivered it to Linux once. Suppressing ACKs by changing the receiver
+scope produced three sends and one retry exhaustion.

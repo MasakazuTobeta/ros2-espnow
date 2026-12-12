@@ -24,7 +24,7 @@ struct Rig {
         sent.push_back(mac);
         const auto frame = bridge::parse_radio(wire);
         functions.push_back(frame.function);
-        if (frame.function == bridge::acknowledged_topic_code) topic_ids.push_back(frame.payload[0]);
+        if (bridge::acknowledged_sample(frame.function)) topic_ids.push_back(frame.payload[0]);
         storage.push_back(wire.data());
         return accepted;
     }, [&](const auto &value) {
@@ -404,8 +404,95 @@ void topic_window_handles_bursts_delayed_retries_and_new_sessions()
     require(rig.replies.size() == 1004);
 }
 
+Bytes feedback(const Bytes &source, uint8_t id, uint8_t goal)
+{
+    Bytes payload(8, id);
+    payload.insert(payload.end(), 8, 125);
+    payload.insert(payload.end(), {0, 1, 0, 0});
+    payload.insert(payload.end(), 16, goal);
+    payload.push_back(42);
+    return bridge::radio_frame(0, bridge::acknowledged_feedback_code, source, payload);
+}
+
+void feedback_retries_are_per_goal()
+{
+    Rig rig;
+    rig.core.usb(rig.batch(feedback(rig.local, 1, 7), 1));
+    rig.core.tick(1);
+    rig.core.radio_complete(true);
+    rig.core.usb(rig.batch(feedback(rig.local, 2, 8), 2));
+    rig.core.tick(2);
+    rig.core.radio_complete(true);
+    rig.core.receive(rig.second, bridge::radio_frame(0, bridge::topic_ack, rig.second, Bytes(8, 1)));
+    rig.core.receive(rig.second, bridge::radio_frame(0, bridge::topic_ack, rig.second, Bytes(8, 2)));
+    rig.core.tick(10);
+    require(rig.sent == std::vector<Bytes>({rig.first, rig.second}));
+    for (auto now : {11, 21, 31, 50}) {
+        rig.core.tick(now);
+        rig.core.radio_complete(true);
+    }
+    require(rig.sent == std::vector<Bytes>({rig.first, rig.second, rig.first, rig.first}));
+    require(rig.topic_ids == Bytes({1, 2, 1, 1}));
+}
+
+void feedback_requires_a_live_goal_route()
+{
+    Rig rig;
+    auto wire = feedback(rig.local, 1, 7);
+    rig.core.usb(rig.batch(wire));
+    rig.status(3);
+    rig.replies.clear();
+    rig.core.usb(rig.batch(wire, 99));
+    rig.status(13);
+    rig.replies.clear();
+    auto short_frame = bridge::radio_frame(0, bridge::acknowledged_feedback_code, rig.local, Bytes(35));
+    rig.core.usb(rig.batch(short_frame, 1));
+    rig.status(3);
+    rig.core.tick(1);
+    require(rig.sent.empty());
+}
+
+void feedback_ack_requires_admission_and_deduplicates_per_goal()
+{
+    Rig rig;
+    auto first = feedback(rig.first, 1, 7);
+    rig.serial_accepted = false;
+    rig.core.receive(rig.first, first);
+    rig.core.tick(1);
+    require(rig.sent.empty());
+    rig.serial_accepted = true;
+    for (const auto &wire : {first, first, feedback(rig.first, 1, 8), topic_sample(rig.first, 1)}) {
+        rig.core.receive(rig.first, wire);
+        rig.core.tick(2);
+        rig.core.radio_complete(true);
+    }
+    require(rig.replies.size() == 3);
+    require(rig.functions == std::vector<uint16_t>(4, bridge::topic_ack));
+}
+
+void feedback_supersession_and_expiry()
+{
+    Rig rig;
+    rig.core.usb(rig.batch(feedback(rig.local, 1, 7), 1));
+    rig.core.tick(1);
+    rig.core.radio_complete(true);
+    auto next = rig.batch(feedback(rig.local, 2, 7), 1);
+    next.push_back(2);
+    bridge::number(next, 6, 4);
+    rig.core.usb(next);
+    for (auto now : {2, 3, 5, 7, 11, 21}) {
+        rig.core.tick(now);
+        rig.core.radio_complete(true);
+    }
+    require(rig.topic_ids == Bytes({1, 1, 2, 2}));
+}
+
 int main()
 {
+    feedback_retries_are_per_goal();
+    feedback_requires_a_live_goal_route();
+    feedback_ack_requires_admission_and_deduplicates_per_goal();
+    feedback_supersession_and_expiry();
     shared_frame_and_single_completion();
     submission_failure_does_not_stall_batch();
     malformed_batches_are_atomic();

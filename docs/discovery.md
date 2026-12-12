@@ -41,7 +41,7 @@ driver loads types by name at runtime. Topics use generic `rclcpp` endpoints.
 Service and Action proxies use introspection, `rcl` and `rcl_action`.
 
 YAML QoS applies to local endpoints. Across the bridge, [Topic retries](#topic-data)
-are bounded. Action Feedback and Status use best-effort unicast. Lost updates
+also apply to Action Feedback. Status uses best-effort unicast. Lost updates
 do not change the goal state.
 
 ### Startup and runtime configuration
@@ -126,10 +126,15 @@ Integer fields in the bridge envelope and hash fields are unsigned, encoded big-
 | Action SendGoal request / response | `0x0401` / `0x0402` |
 | Action CancelGoal request / response | `0x0403` / `0x0404` |
 | Action GetResult request / response | `0x0405` / `0x0406` |
-| Action Feedback / Status | `0x0410` / `0x0411` |
-| Request ACK / response ACK / Topic ACK | `0x0501` / `0x0502` / `0x0503` |
+| Legacy Action Feedback / Status | `0x0410` / `0x0411` |
+| Acknowledged Action Feedback | `0x0412` |
+| Request ACK / response ACK / sample ACK | `0x0501` / `0x0502` / `0x0503` |
 
-Feedback and Status payloads begin with the 4-byte Action name hash and 4-byte Action type hash, followed by the serialized FeedbackMessage or a single serialized GoalStatus. Both carry the Goal UUID in the ROS body and use best-effort unicast to the originating peer. At a 1,470-byte datagram limit, either body may occupy up to 1,448 bytes.
+Acknowledged Feedback uses the [Topic sample layout](#topic-data) with Action
+name and type hashes and a serialized FeedbackMessage (up to 1,440 bytes).
+Status and legacy Feedback omit the sample ID and allow 1,448 serialized bytes.
+Both endpoints must upgrade for acknowledged Feedback. Legacy Feedback is
+receive-only.
 
 CRC-16/CCITT-FALSE uses polynomial `0x1021`, initial value `0xFFFF`, no input/output reflection, and final XOR `0x0000`. The check value for ASCII `123456789` is `0x29B1`. Use the same definition for the scope hash and frame CRC.
 
@@ -270,7 +275,7 @@ Test with a local client and simulated advertisements. Check availability after 
 
 Before USB submission, the originating Linux driver assigns a distinct bridge request ID to each ROS call, including calls with identical payloads. The response echoes that ID. The driver submits each request once. Dispatch distinct requests asynchronously to the ROS server and let its executor, callback group and QoS govern concurrency and queuing.
 
-Encode the request ID as a 32-bit session ID followed by a 32-bit sequence number, both unsigned and big-endian (8 bytes total). The driver generates a fresh random session ID at startup and increments a single sequence counter across Service and Action calls. Before the counter would wrap, start a new random session for subsequent calls. Pending exchanges retain their original IDs. Retries, ACKs and responses carry the full ID unchanged. Acknowledged Topic samples use the same ID layout and sequence counter. Action Feedback omits it. The ESP32 compares all 8 bytes and can retain its duplicate records across a driver restart without persisting counters or purging peers.
+Encode the request ID as a 32-bit session ID followed by a 32-bit sequence number, both unsigned and big-endian (8 bytes total). The driver generates a fresh random session ID at startup and increments a single sequence counter across Service and Action calls. Before the counter would wrap, start a new random session for subsequent calls. Pending exchanges retain their original IDs. Retries, ACKs and responses carry the full ID unchanged. Topics and acknowledged Action Feedback share the same ID layout and sequence counter. The ESP32 compares all 8 bytes and can retain its duplicate records across a driver restart without persisting counters or purging peers.
 
 To verify restart handling, retain the peer's duplicate records and reuse a sequence number under a new session ID. The peer must accept the new call exactly once. Inject a delayed ACK and response for the old ID and verify that the new call still waits for its own ACK and response. Exercise the same case at sequence rollover with an earlier call still pending.
 
@@ -278,11 +283,17 @@ Each transmitting ESP32 retries a request or response with the original ID
 every 100 ms, for up to four attempts including the initial send. A matching
 radio ACK stops retries. After validating the frame, the receiving ESP32 checks for a live duplicate record keyed by source MAC, request ID and request/response kind. On a match, repeat the ACK without queuing another copy, even under load.
 
-The receiver shares 128 duplicate records across all Service and Action
-requests and responses. Each record lasts two seconds. Admit a new ID only
-when occupancy is at most 80% and the Linux queue has room. This admits the
-103rd record and rejects the 104th without an ACK. A radio ACK confirms queue
+The shared ESP-NOW and UDP-NOW receiver groups IDs into aligned blocks of
+64 consecutive sequence numbers per source MAC, session and request/response
+direction. A bitmap records each ID only after Linux queue admission. A block
+expires two seconds after its last newly accepted ID. Duplicates do not extend
+its lifetime. Of 128 blocks, the 80% admission rule allows 103 live blocks.
+While above 80%, reject new blocks without an ACK. Existing blocks can still
+accept unseen IDs when the queue has room. A radio ACK confirms queue
 admission. The driver still waits for the ROS response.
+
+Verify mixed Goal, Cancel and GetResult traffic across block boundaries,
+out-of-order arrivals, independent sessions, backpressure and block expiry.
 
 On retry exhaustion the ESP32 emits a timeout notification over USB. The
 driver diagnostic for that notification remains pending. The ROS exchange
@@ -308,8 +319,15 @@ Support single-goal cancellation by nonzero UUID with a zero timestamp. Forward 
 
 #### Goal updates and results
 
-Forward Feedback and Status as best-effort updates to the peer associated
-with the Goal UUID. For Status, skip goals without a bridge binding and
+Send Feedback and Status only to the peer bound to the Goal UUID.
+Feedback uses the same ACK, retry budget, lifespan, supersession and duplicate
+window as [Topic data](#topic-data). Separate streams by Action hashes and
+Goal UUID (the first 16 bytes after the four-byte CDR encapsulation header).
+An ACK confirms admission to the receiving device's Linux queue. It cannot
+guarantee a ROS callback before a terminal result. Test concurrent goals,
+lost ACKs, duplicate delivery and expiry on both transports.
+
+For best-effort Status, skip goals without a bridge binding and
 snapshots that repeat the last submitted state. While waiting for the local
 SendGoal response, keep the latest Status and queue it after the acceptance
 response. The client-side driver publishes the latest known status of tracked

@@ -118,14 +118,37 @@ and the local comparison figure remain under `.runtime/service-latency/`.
 
 ## Duplicate-cache capacity follow-up
 
-A later capacity change sets the nominal shared cache size to 128 records and
-preserves the 80% admission rule: at most 103 live records are admitted. With
-two-second retention, the rough admission budget becomes 51.5 new reliable
-frames/s, shared across peers and Service/Action traffic. This is not a promised
-sustainable rate. Existing duplicates remain ACKed even at high occupancy;
-live records are retained until expiry. Apply this follow-up to both native
-firmware and UDP-NOW; hardware requires rebuilding and flashing. The timing
-results above precede this change and are not a new capacity benchmark.
+The 128-record version admitted 103 individual IDs over two seconds, or
+roughly 51.5 incoming reliable frames/s. The [shared receiver](discovery.md)
+now stores up to 64 IDs per block. The historical timings above predate both
+changes.
 
 For fixed data-size request-only and response-only capacity curves, see
 [Service capacity measurement](service-capacity.md).
+
+## UDP-NOW loopback evaluation (2026-12-12)
+
+Use two [UDP-NOW instances](../udp_now/README.md#start-an-emulator) on loopback
+and pass their PTYs and MACs to `measure_latency.py`. In Jazzy with Fast DDS,
+run both instances in one Docker container with `--network none` and ROS
+localhost discovery. Measure `AddTwoInts` with `--service-only --service-samples 200
+--warmup 15 --service-interval 0.05`. For the optimized runs, pass
+`-DCMAKE_BUILD_TYPE=Release` to CMake for UDP-NOW and through
+`colcon build --cmake-args` for the driver. Select the driver with `--driver`.
+
+The continuity test holds a remote response while adding and removing an
+unrelated UDP-NOW endpoint. The held call and a follow-up call each execute
+once, and the source driver keeps the same PTY without reconnecting.
+
+| Build | Median RTT across two runs (ms) | p95 across two runs (ms) |
+| --- | ---: | ---: |
+| Default driver and UDP-NOW | 1.83–1.90 | 2.52–2.54 |
+| Release driver only | 1.52–1.55 | 2.04–2.08 |
+| Release UDP-NOW only | 1.25–1.57 | 1.89–2.06 |
+| Release driver and UDP-NOW | 1.16–1.19 | 1.78–2.14 |
+
+Direct ROS medians ranged from 0.63 to 0.97 ms. All 1,600 retained
+bridged calls completed with one server execution each. Using Release for
+both binaries gave the lowest median in both trials. The single-component
+trials show gains on both sides and leave their relative contributions
+uncertain. These results describe localhost latency at low load.

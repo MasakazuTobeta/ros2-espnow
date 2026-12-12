@@ -13,6 +13,7 @@
 #include <deque>
 #include <array>
 #include <optional>
+#include <tuple>
 
 namespace bridge {
 // Platform adapters provide nonblocking, bounded output queues and a monotonic clock.
@@ -120,7 +121,7 @@ public:
         uint64_t due = topic_deadline();
         if (enabled_) due = std::min(due, next_advertisement_);
         for (const auto &entry : pending_) due = std::min(due, entry.second.due);
-        for (const auto &entry : duplicates_) due = std::min(due, entry.second);
+        for (const auto &entry : duplicates_) due = std::min(due, entry.second.expires);
         for (const auto &queue : transmissions_)
             for (const auto &entry : queue) due = std::min(due, entry.expires);
         due = std::min(due, discovery_.deadline());
@@ -148,7 +149,7 @@ private:
             if (learn_advertisement(source, frame.payload)) forward(source, wire, true);
         } else if (ack_code(frame.function)) {
             acknowledge(source, frame);
-        } else if (frame.function == acknowledged_topic_code) {
+        } else if (acknowledged_sample(frame.function)) {
             receive_topic(source, wire, frame);
         } else if (is_exchange(frame.function)) {
             if (!learn_peer(source)) { ++rx_drops_; return; }
@@ -170,7 +171,21 @@ private:
     static constexpr std::size_t topic_window_limit = 256;
     static constexpr unsigned topic_attempt_limit = 3;
     static constexpr uint64_t topic_window_idle_ms = 5000;
-    using TopicSource = std::tuple<uint64_t, uint64_t, uint32_t>;
+    using GoalId = std::array<uint8_t, 16>;
+    using Stream = std::pair<uint64_t, std::optional<GoalId>>;
+    using TopicSource = std::tuple<uint64_t, Stream, uint32_t>;
+
+    static Stream sample_stream(uint16_t function, Reader &reader)
+    {
+        Stream stream{reader.number(8, true), std::nullopt};
+        if (function == acknowledged_feedback_code) {
+            reader.take_view(4);  // CDR encapsulation precedes FeedbackMessage.goal_id.
+            const auto uuid = reader.take_view(16);
+            std::copy(uuid.begin(), uuid.end(), stream.second.emplace().begin());
+        }
+        return stream;
+    }
+
     struct TopicWindow {
         uint32_t newest = 0;
         uint64_t seen = 0;
@@ -207,7 +222,7 @@ private:
         Bytes mac;
         Wire wire;
         TopicTiming timing;
-        uint64_t stream;
+        Stream stream;
         uint64_t due = UINT64_MAX;
         unsigned attempts = 0;
         bool queued = true;
@@ -652,13 +667,20 @@ private:
         }
         auto timing = read_topic_timing(reader, frame.function);
         auto destinations = routed_destinations(handle, frame);
-        if (!topic_data_code(frame.function)) { routed_exchange(header, handle, destinations, wire, frame); return; }
+        if (frame.function == acknowledged_feedback_code && destinations.empty()) {
+            status(header, 13);
+            return;
+        }
+        if (!topic_data_code(frame.function) && frame.function != acknowledged_feedback_code) {
+            routed_exchange(header, handle, destinations, wire, frame);
+            return;
+        }
         queue_topic(header, wire, frame, destinations, timing);
     }
     TopicTiming read_topic_timing(Reader &reader, uint16_t function) const
     {
         if (!reader.remaining()) return {default_topic_retry_ms, UINT64_MAX};
-        if (function != acknowledged_topic_code || reader.remaining() != 5)
+        if (!acknowledged_sample(function) || reader.remaining() != 5)
             throw std::out_of_range("Routed Topic timing");
         const auto interval = reader.number(1);
         const auto remaining = reader.number(4);
@@ -670,9 +692,9 @@ private:
                      const std::set<Bytes> &destinations,
                      TopicTiming timing = {default_topic_retry_ms, UINT64_MAX})
     {
-        const auto id = frame.function == acknowledged_topic_code ? frame.payload.substr(0, 8) : ByteView{};
+        const auto id = acknowledged_sample(frame.function) ? frame.payload.substr(0, 8) : ByteView{};
         Reader endpoint(frame.payload.substr(id.size()));
-        const auto stream = endpoint.number(8, true);
+        const auto stream = sample_stream(frame.function, endpoint);
         auto result = prepare_topic(stream, id, destinations);
         if (result) { status(header, result); return; }
         if (destinations.empty()) { status(header, 0); return; }
@@ -688,7 +710,7 @@ private:
             transmissions_[streams].push_back({mac, owned_wire, 0, expires, &*fanout_, std::move(key)});
         }
     }
-    unsigned prepare_topic(uint64_t stream, ByteView id, const std::set<Bytes> &destinations)
+    unsigned prepare_topic(const Stream &stream, ByteView id, const std::set<Bytes> &destinations)
     {
         if (!id.empty() && !fresh_topic(id, destinations)) return 3;
         if (fanout_ && !destinations.empty()) {
@@ -707,7 +729,7 @@ private:
         for (std::size_t i = 0; i < slots; ++i) transmissions_[streams].push_back(std::move(final[i]));
         return 0;
     }
-    std::vector<Transmission> take_final_topic_retries(uint64_t stream, const std::set<Bytes> &destinations)
+    std::vector<Transmission> take_final_topic_retries(const Stream &stream, const std::set<Bytes> &destinations)
     {
         std::vector<Transmission> final;
         const auto previous = topic_pending_.size();
@@ -768,7 +790,7 @@ private:
         auto frame = parse_radio(wire);
         if (frame.source != mac_ || frame.scope != scope_) { status(header, 3); return; }
         if (mac != broadcast && !peers_.count(mac)) { status(header, 13); return; }
-        if (frame.function == acknowledged_topic_code) {
+        if (acknowledged_sample(frame.function)) {
             if (mac == broadcast || frame.payload.size() < 16) { status(header, 3); return; }
             queue_topic(header, wire, frame, {mac});
             return;
@@ -848,8 +870,7 @@ private:
         Reader reader(frame.payload);
         const auto session = uint32_t(reader.number(4, true));
         const auto sequence = uint32_t(reader.number(4, true));
-        const auto hashes = reader.number(8, true);
-        const TopicSource stream{Reader(source).number(6, true), hashes, session};
+        const TopicSource stream{Reader(source).number(6, true), sample_stream(frame.function, reader), session};
         if (!accept_topic(stream, sequence, source, wire)) return;
         send(source, radio_frame(scope_, topic_ack, mac_, Reader(frame.payload).take(8)));
     }
@@ -906,17 +927,30 @@ private:
         if (frame.payload.size() < 8) return;
         Bytes id(frame.payload.begin(), frame.payload.begin() + 8);
         bool response = response_code(frame.function);
-        auto key = exchange_key(source, id, response);
-        if (!duplicates_.count(key)) {
-            if (duplicates_.size() * 5 > duplicate_capacity * 4 || !forward(source, wire, false)) return;
-            duplicates_[key] = now_ + 2000;
-        }
+        if (!accept_exchange(source, wire, response, Reader(id).number(8, true))) return;
         send(source, radio_frame(scope_, response ? response_ack : request_ack, mac_, id));
+    }
+    // Each aligned block keeps the full session and the upper 26 sequence bits.
+    using ReceiptKey = std::tuple<uint64_t, uint64_t, bool>;
+    struct Receipts { uint64_t seen = 0; uint64_t expires = 0; };
+
+    bool accept_exchange(const Bytes &source, ByteView wire, bool response, uint64_t id)
+    {
+        const ReceiptKey key{Reader(source).number(6, true), id >> 6, response};
+        const auto bit = uint64_t{1} << (id & 63);
+        auto block = duplicates_.find(key);
+        if (block != duplicates_.end() && (block->second.seen & bit)) return true;
+        if (block == duplicates_.end() && duplicates_.size() * 5 > duplicate_capacity * 4) return false;
+        if (!forward(source, wire, false)) return false;
+        if (block == duplicates_.end()) block = duplicates_.try_emplace(key).first;
+        block->second.seen |= bit;
+        block->second.expires = now_ + 2000;
+        return true;
     }
     void expire_duplicates()
     {
         for (auto it = duplicates_.begin(); it != duplicates_.end();) {
-            if (it->second <= now_) it = duplicates_.erase(it); else ++it;
+            if (it->second.expires <= now_) it = duplicates_.erase(it); else ++it;
         }
     }
     void retry()
@@ -990,7 +1024,7 @@ private:
     uint64_t now_ = 0, next_advertisement_ = 0;
     std::size_t cursor_ = 0;
     std::map<Bytes, Pending> pending_;
-    std::map<Bytes, uint64_t> duplicates_;
+    std::map<ReceiptKey, Receipts> duplicates_;
     std::map<Bytes, TopicPending> topic_pending_;
     std::map<TopicSource, TopicWindow> topic_windows_;
     uint64_t next_topic_sweep_ = UINT64_MAX;
