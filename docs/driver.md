@@ -1,6 +1,12 @@
 # C++ driver reference
 
-The `bridge_driver` ROS package connects the Spinel interface to runtime-typed ROS endpoints. It uses generic subscriptions/publishers for topics and dynamically loaded ROS type support and introspection for service requests/responses. Action forwarding uses the generated SendGoal, CancelGoal and GetResult services plus FeedbackMessage and GoalStatus topics. The generated service types and message fields come from the installed interface packages. No application service or action type registry is compiled into the driver. On Iron, the generic C++ library can omit the service lookup symbol. In that case the driver loads the Fast DDS C++ service handle for the static Fast DDS RMW, or the C++ introspection handle for introspection-based middleware.
+The driver loads installed ROS types at runtime. It uses generic Topic
+endpoints and introspection for Services and Actions. Each Action uses
+SendGoal, CancelGoal and GetResult plus Feedback and Status.
+
+On Iron, if the generic service lookup symbol is missing, the driver loads
+the Fast DDS C++ service handle for the static Fast DDS RMW or the C++
+introspection handle for introspection-based middleware.
 
 ## Bridge configuration
 
@@ -23,20 +29,24 @@ actions:
     role: client
 ```
 
-The opposite host uses `tx` and `role: server`. Install the same interface definitions and generated type support on both hosts. Names may be relative or absolute. Relative names resolve under the driver
-namespace on the local ROS graph. Radio name hashes use the YAML spelling,
-so matching relative names on separate hosts/namespaces share a wire identity.
-An absolute name and a relative name have different radio identities. Topic QoS
-supports depth, reliability, durability, history and optional `lifespan_ms`.
-Specify the lifespan as an integer in milliseconds. Zero selects the default
-10 ms retry interval and no lifespan limit. The source driver uses the
-DDS source timestamp when available and starts the lifetime at receipt
-otherwise. It forwards the remaining lifetime over USB for
-[Topic retries](discovery.md#topic-data). Service QoS supports depth,
-reliability, durability and history. Action service QoS uses `qos`, while
-Feedback uses `feedback_qos`.
+Use `tx` and `role: server` on the opposite host. Install matching interface
+packages on both hosts. Relative names resolve in each local namespace.
+The radio hashes the YAML spelling, so use the same spelling on both ends.
 
-The driver derives scope and radio channel from the effective ROS domain and configures local advertisement descriptors. The ESP learns and expires wireless routes, selects destinations and manages radio peers. Linux keeps read-only observations for ROS proxy availability and exchange correlation. The driver exposes proxies after discovery. See the [Service lifecycle](discovery.md#service-request-lifecycle) for request IDs and deadlines and the [Action lifecycle](discovery.md#action-lifecycle) for Goal binding, cancellation and result retention. Generic Topic subscriptions filter the driver's own publishers using publisher GIDs before forwarding.
+| Interface | Local QoS |
+| --- | --- |
+| Topic | `qos` supports depth, reliability, durability, history and `lifespan_ms`. |
+| Service | `qos` supports depth, reliability, durability and history. |
+| Action | Use `qos` for services and `feedback_qos` for Feedback. |
+
+A positive `lifespan_ms` starts at the DDS source timestamp when available,
+otherwise at receipt. The driver forwards the remaining lifetime over USB.
+Zero disables expiry and selects the default 10 ms [retry interval](discovery.md#topic-data).
+
+The driver filters its own publishers by GID to prevent direct reflection.
+The radio handles [discovery and routing](discovery.md#behavior). See the
+[Service](discovery.md#service-request-lifecycle) and
+[Action](discovery.md#action-lifecycle) lifecycles for exchange details.
 
 ## Timing and reconnection
 
@@ -155,13 +165,18 @@ docker build --build-arg ROS_DISTRO=jazzy \
 bash bridge_driver/test/run-isolated.sh udp-now-proxy:jazzy
 ```
 
-Substitute any distribution in the [PR test matrix](../TEST.md#required-checks). Each container has its own localhost-only ROS graph and an independent UDP-NOW and C++ driver process. The client exercises remote Topic reception, a Service round trip, bidirectional Topic reflection suppression, Action Feedback, successful Result, cancellation, bulk-cancel rejection, duplicate Goal UUID rejection and cached Result retrieval. The ROS interfaces used in the test are never included or linked into the driver. A native-UDP cross-host run on Jazzy also passed between an x86_64 PC and a Jetson AGX Orin (aarch64), with client and server roles reversed in a second run. Both hosts used localhost-only ROS discovery. The cross-host run covered the same Topic, Service and Action assertions.
+Choose any distribution in the [PR test matrix](../TEST.md#required-checks).
+Each container runs a localhost-only ROS graph, driver and UDP-NOW instance.
+The suite checks Topic delivery and reflection, Service calls, Action Feedback,
+results, cancellation, duplicate goals and recovery after PTY disconnect.
+Jazzy also passed in both directions between an x86_64 PC and a Jetson AGX Orin.
 
 ## Remaining work
 
-Basic operation has been hardware-validated with up to four XIAO ESP32-C6 boards; see [TEST.md](../TEST.md#hardware-validation). The configuration management services (`get_config` and `edit_config`), full USB session synchronization and paged configuration transfer are pending. The shared network core has an opt-in native ESP-NOW adapter. Its priority scheduler is covered by a deterministic unit test. Radio channel isolation and RF behavior are outside the current UDP transport model.
-
-The isolated suite also disconnects the client PTY, checks the cached result and waits for proxy withdrawal. Core tests exercise peer capacity, insertion refusal, expiry, replacement and unique-server selection. Scripted PTYs verify read-only ROS availability, no driver peer edits and an ESP selection that differs from stale Linux observations. Broader competing-server, restart and sustained-overload ROS hardware coverage remains pending. The four duration defaults are provisional.
+Planned features include `get_config`, `edit_config`, USB session synchronization
+and paged configuration transfer. Timing defaults are provisional. Hardware
+coverage for competing servers, restarts and sustained overload is pending.
+See [hardware validation](../TEST.md#hardware-validation).
 
 ## USB mode and connection services
 

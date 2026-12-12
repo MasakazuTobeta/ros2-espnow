@@ -413,16 +413,18 @@ def exercise_live_edit(host, peers, local_address):
     assert_udp_silent(added)
 
     transport_peers = 2000013
-    retained_endpoint = endpoint_bytes(retained)
-    added_endpoint = endpoint_bytes(added)
-    for endpoint in (retained_endpoint, added_endpoint, retained_endpoint):
-        assert host.command(3, transport_peers, b'\x01' + endpoint) == (6, 0, b'\x00')
+    edit_live_peer(host, 1, retained)
+    edit_live_peer(host, 1, added)
     _, prop, page = host.command(2, transport_peers)
-    assert prop == transport_peers and page[4:] == struct.pack('<I', 2) + retained_endpoint + added_endpoint
+    assert prop == transport_peers
+    assert page[4:] == struct.pack('<I', 2) + endpoint_bytes(retained) + endpoint_bytes(added)
+    edit_live_peer(host, 1, retained)
+    edit_live_peer(host, 2, removed)
+    assert host.command(2, transport_peers) == (6, transport_peers, page)
     retained.sendto(radio(0x101, mac_retained, advertisement), local_address)
     restored_route = host.event(2000006)[:4]
     assert restored_route != routes[mac_retained]
-    assert host.command(3, transport_peers, b'\x02' + added_endpoint) == (6, 0, b'\x00')
+    edit_live_peer(host, 2, added)
     assert host.command(2, transport_peers, page[:4] + bytes(4)) == (6, 0, b'\x0c')
     assert host.send(mac_retained, unicast) == (6, 0, b'\x00')
     assert_udp_frame(retained, unicast)
