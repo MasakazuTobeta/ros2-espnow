@@ -64,12 +64,11 @@ void native_requests_and_responses(rclcpp::Node &node)
     unsigned requests = 0, responses = 0;
     host::RpcEvents events(endpoints, [&](host::Rpc &rpc) {
         rmw_request_id_t header;
+        require(rpc.take(header));
         if (rpc.remote) {
-            require(rpc.take_request(header));
             ++requests;
             rpc.answer(header);
         } else {
-            require(rpc.take_response(header));
             ++responses;
         }
     });
@@ -88,7 +87,7 @@ void native_requests_and_responses(rclcpp::Node &node)
     });
     endpoints[1]->call();
     rmw_request_id_t header;
-    until([&]() { return backend.take_request(header); });
+    until([&]() { return backend.take(header); });
     backend.answer(header);
     until([&]() {
         auto data = wait.wait(events);

@@ -1,10 +1,11 @@
 #pragma once
 #include "../../esp_now/common/spinel.hpp"
 #include <rclcpp/rclcpp.hpp>
-#include <ament_index_cpp/get_package_prefix.hpp>
+#include <rclcpp/typesupport_helpers.hpp>
+#include <rclcpp/version.h>
+#include <rcpputils/shared_library.hpp>
 #include <rosidl_typesupport_introspection_cpp/message_introspection.hpp>
 #include <rmw/rmw.h>
-#include <dlfcn.h>
 
 namespace host {
 inline void check(rcl_ret_t result, const char *operation)
@@ -17,62 +18,72 @@ inline void check(rcl_ret_t result, const char *operation)
 }
 class TypeLibrary {
 public:
-    explicit TypeLibrary(const std::string &type)
+    explicit TypeLibrary(const std::string &type) : type_(type) {}
+    const rosidl_message_type_support_t *message(const std::string &suffix, bool introspect = false)
     {
-        auto first = type.find('/');
-        auto last = type.rfind('/');
-        if (first == last) throw std::runtime_error("Expected package/kind/Type");
-        package_ = type.substr(0, first);
-        suffix_ = package_ + "__" + type.substr(first + 1, last - first - 1) + "__" +
-                  type.substr(last + 1);
-        auto directory = ament_index_cpp::get_package_prefix(package_) + "/lib/lib" + package_;
-        cpp_ = dlopen((directory + "__rosidl_typesupport_cpp.so").c_str(), RTLD_NOW);
-        introspection_ = dlopen((directory + "__rosidl_typesupport_introspection_cpp.so").c_str(),
-                               RTLD_NOW);
-        if (!cpp_ || !introspection_) throw std::runtime_error("Type support unavailable: " + type);
-    }
-    ~TypeLibrary()
-    {
-        if (cpp_) dlclose(cpp_);
-        if (introspection_) dlclose(introspection_);
-        if (service_library_) dlclose(service_library_);
+#if RCLCPP_VERSION_MAJOR >= 28
+        auto get = rclcpp::get_message_typesupport_handle;
+#else
+        auto get = rclcpp::get_typesupport_handle;
+#endif
+        return get(type_ + suffix, introspect ? intro : cpp, introspect ? *members_ : *messages_);
     }
     const rosidl_service_type_support_t *service_support()
     {
+#if RCLCPP_VERSION_MAJOR >= 28
+        return rclcpp::get_service_typesupport_handle(type_, cpp, *messages_);
+#else
+        // Humble and Iron lack the service helper. Iron also omits the generic service symbol.
+        std::string suffix = "__get_service_type_support_handle__";
+        for (char ch : type_) {
+            if (ch == '/') suffix += "__";
+            else suffix += ch;
+        }
+        auto symbol = cpp + suffix;
+        auto library = messages_;
+        if (!library->has_symbol(symbol)) {
+            if (std::string(rmw_get_implementation_identifier()) == "rmw_fastrtps_cpp") {
+                const std::string fast = "rosidl_typesupport_fastrtps_cpp";
+                library = fast_ = rclcpp::get_typesupport_library(type_, fast);
+                symbol = fast + suffix;
+            } else {
+                library = members_;
+                symbol = intro + suffix;
+            }
+        }
         using Handle = const rosidl_service_type_support_t *(*)();
-        auto suffix = "__get_service_type_support_handle__" + suffix_;
-        auto handle = reinterpret_cast<Handle>(dlsym(cpp_, ("rosidl_typesupport_cpp" + suffix).c_str()));
-        if (handle) return handle();
-        // Iron omits the C entry point from its generic C++ service dispatch library.
-        if (std::string(rmw_get_implementation_identifier()) != "rmw_fastrtps_cpp")
-            return load<rosidl_service_type_support_t>("service", "", true);
-        auto name = "lib" + package_ + "__rosidl_typesupport_fastrtps_cpp.so";
-        service_library_ = dlopen(name.c_str(), RTLD_NOW);
-        if (service_library_)
-            handle = reinterpret_cast<Handle>(dlsym(service_library_, ("rosidl_typesupport_fastrtps_cpp" + suffix).c_str()));
-        if (!handle) throw std::runtime_error("Missing Fast DDS service support for " + suffix_);
-        return handle();
-    }
-    template<class T>
-    const T *load(const std::string &kind, const std::string &extension = "", bool intro = false)
-    {
-        std::string prefix = intro ? "rosidl_typesupport_introspection_cpp" : "rosidl_typesupport_cpp";
-        auto symbol = prefix + "__get_" + kind + "_type_support_handle__" + suffix_ + extension;
-        auto function = reinterpret_cast<const T *(*)()>(
-            dlsym(intro ? introspection_ : cpp_, symbol.c_str()));
-        if (!function) throw std::runtime_error("Missing type support symbol: " + symbol);
-        return function();
+        return reinterpret_cast<Handle>(library->get_symbol(symbol))();
+#endif
     }
 private:
-    std::string package_, suffix_;
-    void *cpp_ = nullptr, *introspection_ = nullptr, *service_library_ = nullptr;
+    static constexpr auto cpp = "rosidl_typesupport_cpp";
+    static constexpr auto intro = "rosidl_typesupport_introspection_cpp";
+    std::string type_;
+    std::shared_ptr<rcpputils::SharedLibrary> messages_ = rclcpp::get_typesupport_library(type_, cpp);
+    std::shared_ptr<rcpputils::SharedLibrary> members_ = rclcpp::get_typesupport_library(type_, intro);
+    std::shared_ptr<rcpputils::SharedLibrary> fast_;
 };
+inline bridge::ByteView serialized_view(const rclcpp::SerializedMessage &message)
+{
+    const auto &raw = message.get_rcl_serialized_message();
+    return {raw.buffer, raw.buffer_length};
+}
+
+inline rclcpp::SerializedMessage serialized_message(bridge::ByteView bytes)
+{
+    rclcpp::SerializedMessage message(bytes.size());
+    auto &raw = message.get_rcl_serialized_message();
+    std::copy(bytes.begin(), bytes.end(), raw.buffer);
+    raw.buffer_length = bytes.size();
+    return message;
+}
+
 class Message {
 public:
     Message(TypeLibrary &library, const std::string &suffix)
-        : support(library.load<rosidl_message_type_support_t>("message", suffix)),
+        : support(library.message(suffix)),
           members_(static_cast<const rosidl_typesupport_introspection_cpp::MessageMembers *>(
-              library.load<rosidl_message_type_support_t>("message", suffix, true)->data))
+              library.message(suffix, true)->data))
     {
         data = ::operator new(members_->size_of_);
         members_->init_function(data, rosidl_runtime_cpp::MessageInitialization::ALL);
@@ -82,20 +93,11 @@ public:
         members_->fini_function(data);
         ::operator delete(data);
     }
-    bridge::Bytes serialize()
+    rclcpp::SerializedMessage serialize()
     {
         rclcpp::SerializedMessage serialized;
         check(rmw_serialize(data, support, &serialized.get_rcl_serialized_message()), "serialize");
-        const auto &raw = serialized.get_rcl_serialized_message();
-        return bridge::Bytes(raw.buffer, raw.buffer + raw.buffer_length);
-    }
-    void deserialize(const bridge::Bytes &bytes)
-    {
-        rclcpp::SerializedMessage serialized(bytes.size());
-        auto &raw = serialized.get_rcl_serialized_message();
-        std::copy(bytes.begin(), bytes.end(), raw.buffer);
-        raw.buffer_length = bytes.size();
-        deserialize(serialized);
+        return serialized;
     }
     void deserialize(const rclcpp::SerializedMessage &serialized)
     {
@@ -112,8 +114,8 @@ public:
     {
         for (uint32_t i = 0; i < members_->member_count_; ++i) {
             const auto &member = members_->members_[i];
-            if (std::string(member.name_) == "goal_id" ||
-                std::string(member.name_) == "goal_info") {
+            const std::string_view name(member.name_);
+            if (name == "goal_id" || name == "goal_info") {
                 auto start = static_cast<const uint8_t *>(data) + member.offset_;
                 return bridge::Bytes(start, start + 16);
             }

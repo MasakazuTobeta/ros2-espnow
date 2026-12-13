@@ -5,7 +5,6 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 ## Project Overview
 
 - The C++ ROS 2 driver bridges configured Topics, Services and Actions over USB to the ESP32. UDP-NOW exposes the same Spinel interface through a Linux PTY for hardware-free testing.
-- The legacy Python driver and default firmware profile use the byte-array protocol.
 
 ## Main Directories
 
@@ -13,9 +12,8 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 | --- | --- |
 | `bridge_driver/` | Runtime-typed C++ ROS driver, measurement tool and isolated integration tests |
 | `esp_now/common/` | Shared serial framing and Spinel network core |
-| `esp_now/main/` | ESP-IDF platform code and legacy firmware |
+| `esp_now/main/` | ESP-IDF platform code for Spinel |
 | `udp_now/` | Linux PTY/UDP emulator and transport tests |
-| `communication/`, `common_interface/` | Legacy Python driver and byte-array ROS interface |
 | `tests/` | Root pytest matrix used locally and in CI |
 
 ## Working Practices
@@ -26,7 +24,7 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 - If documentation and implementation disagree, inspect the implementation and build configuration, and report the discrepancy.
 - Keep changes within the requested scope; avoid unrelated formatting or refactoring.
 - Keep checkout-local data under the ignored repository-root `.runtime/` directory as described in CONTRIBUTING.md.
-- Inspect changes to tracked configuration files such as `esp_now/sdkconfig` after builds.
+- Inspect changes to tracked configuration files such as `esp_now/sdkconfig.defaults` after builds.
 
 ## Hardware and External Operations
 

@@ -15,14 +15,21 @@ void expired_send_does_not_stall_following_command()
     require(openpty(&master, &slave, path, nullptr, nullptr) == 0);
     {
         host::Link link(path);
-        link.command(2, bridge::info_property);
+        bool completed = false;
+        link.property_received = [](uint32_t, bridge::ByteView) {
+            throw std::runtime_error("Command reply delivered as a notification");
+        };
+        link.command(2, bridge::info_property, {}, [&](unsigned status, bridge::ByteView value) {
+            require(!status && value.size() == 12 && value[2] == 2);
+            completed = true;
+        });
         uint8_t bytes[128];
         pollfd port{master, POLLIN, 0};
         require(poll(&port, 1, 100) == 1);
         require(read(master, bytes, sizeof(bytes)) > 0);
         unsigned rejected = 0;
-        link.command(3, bridge::stream_property, {1}, [&](unsigned status) {
-            require(status == 12);
+        link.command(3, bridge::stream_property, {1}, [&](unsigned status, bridge::ByteView value) {
+            require(status == 12 && value.empty());
             ++rejected;
         }, bridge::Bytes(8, 1), host::milliseconds() - 1);
         link.command(2, bridge::info_property);
@@ -36,7 +43,7 @@ void expired_send_does_not_stall_following_command()
         auto frame = bridge::hdlc(reply);
         require(write(master, frame.data(), frame.size()) == ssize_t(frame.size()));
         link.tick();
-        require(rejected == 1 && link.queued_commands() == 0 && link.in_flight());
+        require(completed && rejected == 1 && link.queued_commands() == 0 && link.in_flight());
         require(poll(&port, 1, 100) == 1);
         auto count = read(master, bytes, sizeof(bytes));
         bridge::HdlcDecoder decoder;

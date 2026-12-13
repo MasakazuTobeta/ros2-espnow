@@ -54,9 +54,13 @@ inline void validate(const YAML::Node &config, const char *node_name, const char
     }
 }
 
-inline void require_policy(const std::string &value, const std::set<std::string> &allowed)
+inline bool alternate_policy(const YAML::Node &settings, const char *key,
+                             const char *standard, const char *alternate)
 {
-    if (!allowed.count(value)) throw std::runtime_error("Invalid QoS policy: " + value);
+    auto value = settings[key].as<std::string>(standard);
+    if (value == standard) return false;
+    if (value == alternate) return true;
+    throw std::runtime_error("Invalid QoS policy: " + value);
 }
 
 inline rclcpp::QoS qos(const YAML::Node &entry, const char *key = "qos", bool topic = false)
@@ -66,17 +70,11 @@ inline rclcpp::QoS qos(const YAML::Node &entry, const char *key = "qos", bool to
     if (topic) keys.insert("lifespan_ms");
     require_known_keys(settings, keys);
     int depth = settings["depth"].as<int>(10);
-    auto reliability = settings["reliability"].as<std::string>("reliable");
-    auto durability = settings["durability"].as<std::string>("volatile");
-    auto history = settings["history"].as<std::string>("keep_last");
     if (depth <= 0) throw std::runtime_error("Invalid QoS depth");
-    require_policy(reliability, {"reliable", "best_effort"});
-    require_policy(durability, {"volatile", "transient_local"});
-    require_policy(history, {"keep_last", "keep_all"});
     rclcpp::QoS value(depth);
-    if (history == "keep_all") value.keep_all();
-    if (reliability == "best_effort") value.best_effort();
-    if (durability == "transient_local") value.transient_local();
+    if (alternate_policy(settings, "history", "keep_last", "keep_all")) value.keep_all();
+    if (alternate_policy(settings, "reliability", "reliable", "best_effort")) value.best_effort();
+    if (alternate_policy(settings, "durability", "volatile", "transient_local")) value.transient_local();
     const auto lifespan = settings["lifespan_ms"].as<uint32_t>(0);
     if (lifespan) value.lifespan(rmw_time_t{lifespan / 1000, (lifespan % 1000) * 1000000ULL});
     return value;

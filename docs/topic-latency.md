@@ -35,7 +35,7 @@ integer changes reset the timer. USB readiness does not depend on this timer.
 The Spinel firmware profile uses a 1 kHz FreeRTOS tick for deadline resolution.
 The intermediate firmware reduced its one-tick application delay from 10 ms
 to 1 ms. The final firmware replaces that delay with event notifications, as
-described below. Legacy firmware keeps its existing profile. Rebuild and flash
+described below. Rebuild and flash
 the Spinel firmware to obtain these changes. For an existing SDK configuration, explicitly set
 `CONFIG_FREERTOS_HZ=1000` in that configuration or regenerate it from the
 profile. Verify the generated `build/config/sdkconfig.h` before flashing.

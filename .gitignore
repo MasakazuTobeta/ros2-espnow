@@ -35,6 +35,8 @@ log/
 build/
 
 # ESP-IDF
+/esp_now/sdkconfig
+/esp_now/sdkconfig.old
 dependencies.lock
 
 # Local runtime files and session handoffs

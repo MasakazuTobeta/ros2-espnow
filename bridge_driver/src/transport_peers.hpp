@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <charconv>
 #include <optional>
+#include <nlohmann/json.hpp>
 #include <utility>
 #include <rcl_interfaces/msg/parameter_type.hpp>
 #include <rcl_interfaces/srv/set_parameters_atomically.hpp>
@@ -19,17 +20,12 @@ public:
     {
         list_ = node.create_service<List>("~/get_transport_peers",
             [this](Header header, const std::shared_ptr<List::Request>) {
-                read_page(header, std::make_shared<Listing>());
+                read_page(header, {});
             });
         edit_ = node.create_service<Edit>("~/edit_transport_peers",
             [this](Header header, const std::shared_ptr<Edit::Request> request) {
                 edit(header, *request);
             });
-    }
-
-    void received(bridge::ByteView value)
-    {
-        if (reply_) value_.assign(value.begin(), value.end());
     }
 
     void disconnected() { complete(disconnected_status); }
@@ -38,12 +34,11 @@ private:
     using List = std_srvs::srv::Trigger;
     using Edit = rcl_interfaces::srv::SetParametersAtomically;
     using Header = std::shared_ptr<rmw_request_id_t>;
-    using Reply = std::function<void(unsigned, bridge::ByteView)>;
     static constexpr unsigned disconnected_status = UINT32_MAX;
 
     struct Listing {
-        uint32_t revision = 0, total = 0, offset = 0;
-        std::string json = "{\"peers\":[";
+        uint32_t revision = 0, total = 0;
+        std::vector<std::string> peers;
     };
 
     static std::string reason(unsigned status)
@@ -65,22 +60,19 @@ private:
         }
     }
 
-    void request(uint32_t operation, Bytes bytes, Reply reply)
+    void request(uint32_t operation, Bytes bytes, Link::Completion reply)
     {
         if (!connected_()) { reply(disconnected_status, {}); return; }
         if (reply_ || link_.full()) { reply(12, {}); return; }
-        value_.clear();
         reply_ = std::move(reply);
         link_.command(operation, bridge::transport_peers_property, std::move(bytes),
-                      [this](unsigned status) { complete(status); }, {}, milliseconds() + 2000);
+                      [this](unsigned status, bridge::ByteView value) { complete(status, value); },
+                      {}, milliseconds() + 2000);
     }
 
-    void complete(unsigned status)
+    void complete(unsigned status, bridge::ByteView value = {})
     {
-        if (!reply_) return;
-        auto reply = std::exchange(reply_, {});
-        auto value = std::move(value_);
-        reply(status, bridge::bytes_view(value));
+        if (auto reply = std::exchange(reply_, {})) reply(status, value);
     }
 
     static std::string endpoint_text(bridge::Reader &reader)
@@ -97,48 +89,40 @@ private:
         bridge::Reader reader(value);
         auto revision = reader.number(4);
         auto total = reader.number(4);
-        if (listing.offset && (revision != listing.revision || total != listing.total))
+        if (!listing.peers.empty() && (revision != listing.revision || total != listing.total))
             throw std::out_of_range("Peer list changed");
         listing.revision = revision;
         listing.total = total;
-        auto count = std::min<std::size_t>(total - listing.offset, bridge::transport_peer_page_size);
+        auto count = std::min<std::size_t>(total - listing.peers.size(), bridge::transport_peer_page_size);
         if (reader.remaining() != count * bridge::ipv4_endpoint_size)
             throw std::out_of_range("Invalid endpoint page length");
-        for (std::size_t index = 0; index < count; ++index) {
-            if (listing.offset) listing.json += ',';
-            listing.json += '"' + endpoint_text(reader) + '"';
-            ++listing.offset;
-        }
-        return listing.offset == listing.total;
+        for (std::size_t index = 0; index < count; ++index)
+            listing.peers.push_back(endpoint_text(reader));
+        return listing.peers.size() == listing.total;
     }
 
-    void read_page(const Header &header, const std::shared_ptr<Listing> &listing)
+    void read_page(const Header &header, Listing listing)
     {
         Bytes query;
-        if (listing->offset) {
-            bridge::number(query, listing->revision, 4);
-            bridge::number(query, listing->offset, 4);
+        if (!listing.peers.empty()) {
+            bridge::number(query, listing.revision, 4);
+            bridge::number(query, listing.peers.size(), 4);
         }
-        request(2, std::move(query), [this, header, listing](unsigned status, bridge::ByteView value) {
-            list_reply(header, listing, status, value);
-        });
-    }
-
-    void list_reply(const Header &header, const std::shared_ptr<Listing> &listing,
-                    unsigned status, bridge::ByteView value)
-    {
-        List::Response response;
-        if (status) response.message = reason(status);
-        else {
+        request(2, std::move(query), [this, header, page = std::move(listing)](
+                unsigned status, bridge::ByteView value) mutable {
+            List::Response response;
             try {
-                if (!append_page(*listing, value)) { read_page(header, listing); return; }
-                response.success = true;
-                response.message = listing->json + "]}";
+                if (status) response.message = reason(status);
+                else if (!append_page(page, value)) return read_page(header, std::move(page));
+                else {
+                    response.message = nlohmann::json{{"peers", std::move(page.peers)}}.dump();
+                    response.success = true;
+                }
             } catch (const std::exception &error) {
                 response.message = error.what();
             }
-        }
-        respond(*list_, header, std::move(response));
+            respond(*list_, header, std::move(response));
+        });
     }
 
     static std::optional<Bytes> edit_field(const Edit::Request &request)
@@ -188,7 +172,6 @@ private:
     std::function<bool()> connected_;
     rclcpp::Service<List>::SharedPtr list_;
     rclcpp::Service<Edit>::SharedPtr edit_;
-    Reply reply_;
-    Bytes value_;
+    Link::Completion reply_;
 };
 }  // namespace host

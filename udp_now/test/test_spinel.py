@@ -114,8 +114,8 @@ class Host:
                     return self.events.pop(index)[3]
             self.events.append(self.receive(deadline))
 
-    def radio_event(self, function):
-        deadline = time.monotonic() + 2
+    def radio_event(self, function, timeout=2):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             frame = self.event(2000004, timeout=max(0.01, deadline - time.monotonic()))[15:]
             if struct.unpack('>H', frame[2:4])[0] == function:
@@ -251,6 +251,36 @@ def test_reply_routes_before_sender_advertisement():
         reply = radio(0x302, mac_b, request_id + b'result')
         assert b.send(mac_a, reply) == (6, 0, b'\x00')
         assert a.radio_event(0x302) == reply
+
+
+def test_discovered_topic_fanout_delivers_once_without_echo():
+    with hosts(count=3) as network:
+        publisher, *subscribers = network
+        for host in network:
+            config = struct.pack('<BBH', 1, 3, 123)
+            if host in subscribers:
+                config += struct.pack('<BII', 0, 10, 20)
+            assert host.command(3, 2000002, config) == (6, 2000002, config)
+
+        endpoint = struct.pack('>BII', 0, 10, 20)
+        deadline = time.monotonic() + 3
+        while True:
+            command, prop, routes = publisher.command(2, 2000009, endpoint)
+            assert (command, prop) == (6, 2000009)
+            if routes[0] == len(subscribers):
+                break
+            assert time.monotonic() < deadline, 'Missing subscriber routes'
+            time.sleep(0.02)
+
+        payload = b'sample01' + endpoint[1:] + b'hello'
+        frame = radio(0x202, bytes.fromhex('020000000001'), payload)
+        routed = struct.pack('<IH', 0, len(frame)) + frame
+        assert publisher.command(3, 2000006, routed) == (6, 0, b'\0')
+        for host in subscribers:
+            assert host.radio_event(0x202) == frame
+        for host in network:
+            with pytest.raises(TimeoutError):
+                host.radio_event(0x202, timeout=0.1)
 
 
 def check_bounded_advertisement_load(hosts, macs):
@@ -441,7 +471,7 @@ def live_radio(tmp_path):
         for sock in (local, *peers):
             sock.bind(('127.0.0.1', 0))
         local_address = local.getsockname()
-        settings = ('protocol: spinel\nmac: "02:00:00:00:00:01"\n'
+        settings = ('mac: "02:00:00:00:00:01"\n'
                     f'bind: "{live_peer_endpoint(local)}"\n')
         local.close()
         config = tmp_path / 'live.yaml'
@@ -482,3 +512,12 @@ def test_feedback_retries_and_duplicate_acks(live_radio):
     assert host.event(2000006)[19:] == incoming
     with pytest.raises(TimeoutError):
         host.event(2000006, timeout=0.1)
+
+
+def test_removed_protocol_is_rejected(tmp_path):
+    config = tmp_path / 'unsupported.yaml'
+    config.write_text('protocol: legacy\nmac: "02:00:00:00:00:01"\nbind: "127.0.0.1:47001"\n')
+    result = subprocess.run([os.environ['UDP_NOW_BINARY'], str(config)], timeout=3,
+                            capture_output=True, text=True)
+    assert result.returncode != 0
+    assert 'Expected protocol: spinel' in result.stderr

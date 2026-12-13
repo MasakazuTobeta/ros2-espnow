@@ -1,6 +1,5 @@
-#include "../esp_now/common/serial_frame.hpp"
 #include "../esp_now/common/spinel_application.hpp"
-#include <memory>
+#include <map>
 #include <chrono>
 #include <climits>
 #include <yaml-cpp/yaml.h>
@@ -11,7 +10,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <array>
-#include <deque>
+#include <sstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -39,9 +38,13 @@ bool same(const sockaddr_in &a, const sockaddr_in &b)
 
 class Emulator {
 public:
-    explicit Emulator(const std::string &path)
+    explicit Emulator(const YAML::Node &config)
+        : spinel_(parse_mac(config["mac"].as<std::string>()),
+                  [this](const auto &mac, const auto &wire) { return send_radio(mac, wire); },
+                  false, bridge::native_peer_capacity)
     {
-        auto config = YAML::LoadFile(path);
+        if (config["protocol"].as<std::string>("spinel") != "spinel")
+            throw std::runtime_error("Expected protocol: spinel");
         local_ = endpoint(config["bind"].as<std::string>());
         peers_ = read_peers(config);
         socket_ = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
@@ -53,7 +56,9 @@ public:
         if (openpty(&master_, &slave_, tty, &settings, nullptr))
             throw std::runtime_error("PTY creation failed");
         fcntl(master_, F_SETFL, O_NONBLOCK);
-        setup_spinel(config);
+        spinel_.network().transport_peers = [this](bool edit, auto request, auto &value) {
+            return edit ? edit_peer_endpoint(request) : peer_page(request, value);
+        };
         std::cout << tty << std::endl;
     }
 
@@ -66,8 +71,18 @@ public:
 
     void run()
     {
-        if (spinel_) run_spinel();
-        else run_legacy();
+        for (;;) {
+            const auto ready = poll_io(spinel_.has_output(), spinel_timeout());
+            spinel_.step(now_ms,
+                [&](uint8_t *data, size_t size) -> ssize_t {
+                    if (!(ready.serial & POLLIN)) return 0;
+                    return read(master_, data, size);
+                },
+                [&](bridge::NetworkCore &core) {
+                    if (ready.udp & POLLIN) read_radio(core);
+                },
+                [&](const uint8_t *data, size_t size) { return write(master_, data, size); });
+        }
     }
 
 private:
@@ -97,14 +112,11 @@ private:
 
     void remove_routes(const sockaddr_in &peer)
     {
-        for (auto it = routes_.begin(); it != routes_.end();) {
-            if (same(it->second, peer)) {
-                spinel_->network().forget_transport_peer(it->first);
-                it = routes_.erase(it);
-            } else {
-                ++it;
-            }
-        }
+        bridge::erase_entries(routes_, [&](const auto &route) {
+            if (!same(route.second, peer)) return false;
+            spinel_.network().forget_transport_peer(route.first);
+            return true;
+        });
     }
 
     unsigned peer_page(bridge::ByteView request, bridge::Bytes &value) const
@@ -158,39 +170,10 @@ private:
 
     int spinel_timeout() const
     {
-        const auto deadline = spinel_->next_deadline();
+        const auto deadline = spinel_.next_deadline();
         if (deadline == UINT64_MAX) return -1;
         const auto now = now_ms();
         return deadline <= now ? 0 : int(std::min<uint64_t>(deadline - now, INT_MAX));
-    }
-
-    void run_spinel()
-    {
-        for (;;) {
-            const auto ready = poll_io(spinel_->has_output(), spinel_timeout());
-            spinel_->step(now_ms,
-                [&](uint8_t *data, size_t size) -> ssize_t {
-                    if (!(ready.serial & POLLIN)) return 0;
-                    return read(master_, data, size);
-                },
-                [&](bridge::NetworkCore &core) {
-                    if (ready.udp & POLLIN) read_radio(core);
-                },
-                [&](const uint8_t *data, size_t size) { return write(master_, data, size); });
-        }
-    }
-
-    void run_legacy()
-    {
-        for (;;) {
-            const auto ready = poll_io(!out_.empty(), 10);
-            if (ready.serial & POLLIN) read_legacy_serial();
-            if (ready.udp & POLLIN) read_datagram([&](const auto &, bridge::ByteView wire) {
-                if (!queue(bridge::encode(wire.data(), wire.size())))
-                    std::cerr << "Serial queue full, dropping frame\n";
-            });
-            if (ready.serial & POLLOUT) write_legacy_serial();
-        }
     }
 
     static bool has_endpoint(const std::vector<sockaddr_in> &peers, const sockaddr_in &address)
@@ -215,38 +198,6 @@ private:
         return mac;
     }
 
-    void setup_spinel(const YAML::Node &config)
-    {
-        auto protocol = config["protocol"].as<std::string>("legacy");
-        if (protocol == "legacy") return;
-        if (protocol != "spinel") throw std::runtime_error("Unknown protocol");
-        spinel_ = std::make_unique<bridge::SpinelApplication>(
-            parse_mac(config["mac"].as<std::string>()),
-            [this](const auto &destination, const auto &wire) {
-                return send_radio(destination, wire);
-            }, false, bridge::native_peer_capacity);
-        spinel_->network().transport_peers = [this](bool edit, auto request, auto &value) {
-            return edit ? edit_peer_endpoint(request) : peer_page(request, value);
-        };
-    }
-
-    void read_legacy_serial()
-    {
-        std::array<uint8_t, 4096> buffer{};
-        const auto size = read(master_, buffer.data(), buffer.size());
-        for (ssize_t i = 0; i < size; ++i)
-            parser_.accept(buffer[i], [this](const auto &data) {
-                send_radio(bridge::broadcast, data);
-            });
-    }
-
-    bool queue(bridge::Bytes frame)
-    {
-        if (out_.size() >= 50) return false;
-        out_.push_back(std::move(frame));
-        return true;
-    }
-
     bool send_radio(const bridge::Bytes &destination, const bridge::Bytes &wire)
     {
         if (destination != bridge::broadcast) {
@@ -266,24 +217,17 @@ private:
                ssize_t(wire.size());
     }
 
-    template<class Deliver>
-    bool read_datagram(Deliver deliver)
-    {
-        std::array<uint8_t, bridge::payload_limit + 1> buffer{};
-        sockaddr_in source{};
-        socklen_t length = sizeof(source);
-        const auto size = recvfrom(socket_, buffer.data(), buffer.size(), 0,
-                                   reinterpret_cast<sockaddr *>(&source), &length);
-        if (size < 0) return false;
-        if (size <= ssize_t(bridge::payload_limit) && has_endpoint(peers_, source))
-            deliver(source, bridge::ByteView(buffer.data(), size));
-        return true;
-    }
-
     void read_radio(bridge::NetworkCore &core)
     {
-        auto deliver = [&](const sockaddr_in &source, bridge::ByteView wire) {
-            if (wire.size() > bridge::radio_frame_limit) return;
+        std::array<uint8_t, bridge::radio_frame_limit + 1> buffer;
+        for (unsigned i = 0; i < bridge::radio_receive_batch; ++i) {
+            sockaddr_in source{};
+            socklen_t length = sizeof(source);
+            const auto size = recvfrom(socket_, buffer.data(), buffer.size(), 0,
+                                       reinterpret_cast<sockaddr *>(&source), &length);
+            if (size < 0) break;
+            if (size > ssize_t(bridge::radio_frame_limit) || !has_endpoint(peers_, source)) continue;
+            const bridge::ByteView wire(buffer.data(), size);
             try {
                 const auto frame = bridge::parse_radio(wire);
                 if (core.receive_frame(frame, wire)) routes_[frame.source] = source;
@@ -291,39 +235,22 @@ private:
                 core.receive_drops(1);
                 std::cerr << "Invalid radio frame\n";
             }
-        };
-        for (unsigned i = 0; i < bridge::radio_receive_batch; ++i)
-            if (!read_datagram(deliver)) break;
-    }
-
-    void write_legacy_serial()
-    {
-        auto &frame = out_.front();
-        const auto count = write(master_, frame.data() + offset_, frame.size() - offset_);
-        if (count <= 0) return;
-        offset_ += count;
-        if (offset_ == frame.size()) {
-            out_.pop_front();
-            offset_ = 0;
         }
     }
 
+    bridge::SpinelApplication spinel_;
     sockaddr_in local_{};
     int socket_ = -1, master_ = -1, slave_ = -1;
-    bridge::Decoder parser_;
-    std::unique_ptr<bridge::SpinelApplication> spinel_;
     std::map<bridge::Bytes, sockaddr_in> routes_;
     std::vector<sockaddr_in> peers_;
     uint32_t peer_revision_ = 0;
-    std::deque<std::vector<uint8_t>> out_;
-    std::size_t offset_ = 0;
 };
 
 int main(int argc, char **argv)
 {
     try {
         if (argc != 2) throw std::runtime_error("Usage: udp-now config.yaml");
-        Emulator emulator(argv[1]);
+        Emulator emulator(YAML::LoadFile(argv[1]));
         emulator.run();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

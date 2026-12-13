@@ -1,8 +1,7 @@
 # ESP32 firmware bring-up
 
 The production target is XIAO ESP32-C6. Core2 V1.1 provides an ESP32/UART
-single-board development target. The default legacy entry point is
-`esp_now/main/esp_comms.cpp`. The opt-in Spinel harness uses
+single-board development target. The firmware uses
 `esp_now/main/spinel_bridge.cpp` and shares `NetworkCore` with UDP-NOW.
 Its optional native ESP-NOW adapter is `esp_now/main/radio_adapter.hpp`. Radio callbacks
 hand data to bounded nonblocking queues before application processing.
@@ -13,17 +12,14 @@ backups and experiment evidence under `.runtime/`.
 
 ## Radio-disabled Spinel harness
 
-Select `CONFIG_BRIDGE_SPINEL=y` using `sdkconfig.spinel` to build the initial
-single-board harness in `main/spinel_bridge.cpp`. It shares the HDLC decoder
-and NetworkCore with UDP-NOW. `SOC_USB_SERIAL_JTAG_SUPPORTED` selects the
+`SOC_USB_SERIAL_JTAG_SUPPORTED` selects the
 transport at compile time. ESP32 uses UART0 at 115200 baud, 8N1. C3, S3 and C6
 use USB Serial/JTAG. UART0 explicitly routes TX to GPIO1 and RX to GPIO3 through the onboard
 USB serial bridge on Core2. No additional wiring is required.
 
 This harness does not initialize Wi-Fi. Every radio submission returns failure.
 It supports local Spinel configuration and state queries, but cannot validate
-wireless delivery or report a successful transmission. The legacy firmware
-remains the default. Switching protocols requires matching host configuration.
+wireless delivery or report a successful transmission.
 
 Run with a clean, target-specific SDK configuration, following TEST.md. Add
 `-D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.spinel"` before `set-target`

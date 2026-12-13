@@ -14,24 +14,16 @@ In Docker, run local test nodes in the same container with `--network none`.
 
 If a test requires discovery across containers or hosts, enable it only on an isolated test network. For containers, use a dedicated Docker internal network with only the test participants attached. For multiple hosts, use a dedicated network with no route to the shared LAN. A separate ROS domain ID alone does not isolate the network.
 
-Localhost discovery still allows a connected ESP32 to forward messages over the radio. Before a multi-peer test, check topic remaps and relays on every peer for a path from `/communication/message` back to `/communication/broadcast`.
-
-For the three-peer simulation, wait until all subscribers are ready. Record the observation window before the run and start counting before publishing a uniquely tagged payload once on A. Pass only if all counts below hold for that payload over the full window.
-
-| Observation | Expected count |
-| --- | --- |
-| Outgoing serial frames on A | Exactly one |
-| Deliveries on B's and C's respective `/communication/message` topics | Exactly one on each |
-| Outgoing serial frames on B and C | Zero on each |
-
-A missed delivery, duplicate delivery, or extra transmission fails the test.
+Localhost discovery still allows radio forwarding. Check remaps and relays for
+loops before testing. For three peers, publish one unique sample on A after
+discovery. Verify one delivery each on B and C and no reflection to A.
 
 ## Required Checks
 
 - Add or update unit tests for changed behavior. For a bug fix, include a regression test that fails on the original implementation. Use simulated serial input for host tests so they can run in CI without hardware.
 - Run builds and unit tests in pull request CI. Report a separate result for each target distribution: Humble, Iron, Jazzy, Kilted and Lyrical.
 
-PRs targeting `develop`, `main` or `master` run the [ESP-IDF build matrix](.github/workflows/compile.yaml) for ESP32-C3, S3 and C6 and the [UDP-NOW integration suite](.github/workflows/udp-now.yaml) for all five target distributions. GitHub Actions selects the same root pytest cases by distribution and chip, and runs the complexity case once. Each firmware job builds both the legacy firmware and the native Spinel radio profile. It uploads the legacy binaries and flash arguments produced by its test. The driver tests exercise reconnection and configuration replay using a replacement PTY. Record locally executed checks and outstanding coverage in the PR.
+PRs targeting `develop`, `main` or `master` run the [ESP-IDF build matrix](.github/workflows/compile.yaml) for ESP32-C3, S3 and C6 and the [UDP-NOW integration suite](.github/workflows/udp-now.yaml) for all five target distributions. GitHub Actions selects the same root pytest cases by distribution and chip, and runs the complexity case once. Each firmware job builds the native Spinel radio profile and preserves the binary paths referenced by `flasher_args.json` in the uploaded artifact. The driver tests exercise reconnection and configuration replay using a replacement PTY. Record locally executed checks and outstanding coverage in the PR.
 
 Where relevant, validate empty payloads, boundary sizes, delimiter and escape bytes, fragmented reads, and malformed frames.
 
@@ -47,7 +39,7 @@ source .runtime/test-venv/bin/activate
 python -m pip install -r requirements-test.txt
 ```
 
-Run `pytest` with that environment active. The root suite runs the transport and proxy suites for all five ROS distributions, package lint checks, the complexity check and firmware builds for all three chips. The first run downloads Docker images and build dependencies. No ROS installation or attached hardware is required on the host. Use `pytest --collect-only -q` to list the cases or `pytest -k jazzy` for a single distribution.
+Run `pytest` with that environment active. The root suite runs the transport and proxy suites for all five ROS distributions, the complexity check and firmware builds for all three chips. The first run downloads Docker images and build dependencies. No ROS installation or attached hardware is required on the host. Use `pytest --collect-only -q` to list the cases or `pytest -k jazzy` for a single distribution.
 
 ### C++ driver and UDP-NOW
 
@@ -82,16 +74,19 @@ separately in the [firmware recovery requirements](docs/firmware-bringup.md#reco
 
 ### ESP32 Firmware
 
-Activate ESP-IDF and run from the repository root. The tracked configuration targets ESP32-S3. Keep the local configuration and build output together under `.runtime/`.
+Activate ESP-IDF 5.4 and build from the repository root. Use a fresh
+configuration per chip and profile. For the XIAO ESP32-C6 run
 
 ```bash
-state="$PWD/.runtime/esp_now/esp32s3"
+state="$PWD/.runtime/esp_now/xiao-c6"
 mkdir -p "$state"
-test -f "$state/sdkconfig" || cp esp_now/sdkconfig "$state/sdkconfig"
-idf.py -C esp_now -B "$state/build" -D SDKCONFIG="$state/sdkconfig" build
+idf.py -C esp_now -B "$state/build" -D SDKCONFIG="$state/sdkconfig" \
+  -D IDF_TARGET=esp32c6 \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.spinel;sdkconfig.esp_now;sdkconfig.xiao_c6" build
 ```
 
-For another chip, select a separate target directory and run `set-target` for the verified target using the same project, build and configuration options before building. The firmware CI uses ESP-IDF `release-v5.4` and targets ESP32-C3, S3 and C6.
+For generic C3 and S3 boards, set the corresponding target and omit the
+XIAO overlay. See [firmware profiles](esp_now/README.md#build-profiles).
 
 ### Three-radio advertisement load
 

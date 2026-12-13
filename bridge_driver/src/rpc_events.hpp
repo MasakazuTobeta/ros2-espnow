@@ -1,61 +1,34 @@
 #pragma once
 #include "rpc.hpp"
-#include <rclcpp/guard_condition.hpp>
-#include <rclcpp/timer.hpp>
-#include <rclcpp/version.h>
-#include <rclcpp/waitable.hpp>
+#include "guard_waitable.hpp"
 #include <memory>
 #include <vector>
 
 namespace host {
 // Native RCL Service and Action RPC endpoints participate in the driver's single executor.
 // Configured objects and roles stay fixed while the executor is attached.
-class RpcEvents : public rclcpp::Waitable {
+class RpcEvents : public GuardWaitable {
 public:
     using Endpoints = std::vector<std::unique_ptr<Rpc>>;
     RpcEvents(const Endpoints &endpoints, std::function<void(Rpc &)> process)
-        : endpoints_(endpoints), process_(std::move(process)) {}
+        : endpoints_(endpoints), process_(std::move(process))
+    {
+        // Reserve slots even for hidden proxies. Executors may cache wait set sizes.
+        for (const auto &rpc : endpoints_) servers_ += rpc->remote;
+    }
     void changed()
     {
         ++generation_;
         guard_.trigger();
     }
-    size_t get_number_of_ready_clients() override { return count(true); }
-    size_t get_number_of_ready_services() override { return count(false); }
-    size_t get_number_of_ready_guard_conditions() override { return 1; }
-#if RCLCPP_VERSION_MAJOR >= 28
-    void add_to_wait_set(rcl_wait_set_t &set) override { add(set); }
-    bool is_ready(const rcl_wait_set_t &set) override { return ready(set); }
-    void execute(const std::shared_ptr<void> &data) override { process(data); }
-#else
-    void add_to_wait_set(rcl_wait_set_t *set) override { add(*set); }
-    bool is_ready(rcl_wait_set_t *set) override { return ready(*set); }
-    void execute(std::shared_ptr<void> &data) override { process(data); }
-#endif
+    size_t get_number_of_ready_clients() override { return endpoints_.size() - servers_; }
+    size_t get_number_of_ready_services() override { return servers_; }
     std::shared_ptr<void> take_data() override { return ready_; }
-    std::shared_ptr<void> take_data_by_entity_id(size_t) override { return take_data(); }
-    void set_on_ready_callback(std::function<void(size_t, int)> callback) override
-    {
-        guard_.set_on_trigger_callback(
-            [callback = std::move(callback)](size_t count) { callback(count, 0); });
-    }
-    void clear_on_ready_callback() override { guard_.set_on_trigger_callback(nullptr); }
-#if RCLCPP_VERSION_MAJOR > 28
-    std::vector<rclcpp::TimerBase::SharedPtr> get_timers() const override { return {}; }
-#endif
 private:
     struct Watched { Rpc *rpc; bool client; size_t index; };
     struct Ready { uint64_t generation; std::vector<Rpc *> endpoints; };
-    // Reserve capacity for every configured role, including hidden proxies.
-    // Newer executors cache Waitable sizes until their entity collection changes.
-    size_t count(bool clients) const
-    {
-        size_t result = 0;
-        for (const auto &rpc : endpoints_)
-            result += clients ? !rpc->remote : rpc->remote;
-        return result;
-    }
-    void add(rcl_wait_set_t &set)
+    size_t servers_ = 0;
+    void add(rcl_wait_set_t &set) override
     {
         watched_.clear();
         snapshot_ = generation_;
@@ -75,7 +48,7 @@ private:
             watched_.push_back({&rpc, false, index});
         }
     }
-    bool ready(const rcl_wait_set_t &set)
+    bool ready(const rcl_wait_set_t &set) override
     {
         ready_ = std::make_shared<Ready>(Ready{snapshot_, {}});
         // A prior ROS/USB callback may have withdrawn or recreated a service.
@@ -87,7 +60,7 @@ private:
         }
         return !ready_->endpoints.empty();
     }
-    void process(const std::shared_ptr<void> &data)
+    void process(const std::shared_ptr<void> &data) override
     {
         auto ready = std::static_pointer_cast<Ready>(data);
         if (!ready) return;
@@ -98,7 +71,6 @@ private:
     }
     const Endpoints &endpoints_;
     std::function<void(Rpc &)> process_;
-    rclcpp::GuardCondition guard_;
     uint64_t generation_ = 0, snapshot_ = 0;
     std::vector<Watched> watched_;
     std::shared_ptr<Ready> ready_;

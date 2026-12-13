@@ -118,6 +118,8 @@ void invalid_advertisements_cannot_register_or_refresh_peers()
     radio.advertise(radio.first, topic, 11);
     radio.advertise(radio.first, R"({"topics":[{"name_hash":"x","type_hash":"00000002"}]})");
     radio.advertise(radio.first, R"({"topics":1})");
+    radio.advertise(radio.first, R"({"topics":[)");
+    radio.advertise(radio.first, R"({"topics":[{"type_hash":"00000002"}]})");
     radio.advertise(radio.first, std::string(10, '[') + std::string(10, ']'));
     require(radio.edits.empty() && radio.serial.empty());
     radio.reject_insert = true;

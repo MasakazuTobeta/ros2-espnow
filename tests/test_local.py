@@ -1,4 +1,5 @@
 """Run the full hardware-free test matrix from the checkout root."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -36,25 +37,24 @@ def test_bridge(distro):
 def test_firmware(target, tmp_path):
     output = Path(os.environ.get('FIRMWARE_ARTIFACT_DIR', tmp_path)).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    defaults = 'sdkconfig.defaults;sdkconfig.spinel;sdkconfig.esp_now'
+    profile = ''
     if target == 'esp32c6':
-        defaults += ';sdkconfig.xiao_c6'
+        profile = '-D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.spinel;sdkconfig.esp_now;sdkconfig.xiao_c6" '
     artifacts = ('bootloader/bootloader.bin', 'partition_table/partition-table.bin',
                  'swarmtalk_firmware.bin', 'flasher_args.json')
     run('docker', 'run', '--rm', '--network', 'none', '-v', f'{ROOT}/esp_now:/src:ro',
         '-v', f'{output}:/out', 'espressif/idf:release-v5.4', 'bash', '-ec',
         'target="$1" && cp -a /src /tmp/esp_now && cd /tmp/esp_now && '
-        'idf.py set-target "$target" && '
-        'idf.py build && cd build && shift && cp -- "$@" /out/ && cd .. && '
-        'idf.py -B build-spinel -D SDKCONFIG=/tmp/sdkconfig-spinel '
-        f'-D SDKCONFIG_DEFAULTS="{defaults}" '
-        '-D IDF_TARGET="$target" build && '
+        'idf.py -B build -D SDKCONFIG=/tmp/sdkconfig-spinel '
+        f'{profile}-D IDF_TARGET="$target" build && cd build && shift && cp --parents "$@" /out/ && '
+        'grep -qx CONFIG_BRIDGE_ESP_NOW=y /tmp/sdkconfig-spinel && '
         'python3 /src/test/check_watchdog_config.py /tmp/sdkconfig-spinel', 'bash', target, *artifacts)
-    for artifact in artifacts:
-        assert (output / Path(artifact).name).stat().st_size > 0
+    manifest = json.loads((output / 'flasher_args.json').read_text())
+    assert set(manifest['flash_files'].values()) == set(artifacts[:-1])
+    for artifact in manifest['flash_files'].values():
+        assert (output / artifact).stat().st_size > 0
 
 
 def test_complexity():
     run(sys.executable, '-m', 'lizard', '-C', '10', 'bridge_driver/src', 'bridge_driver/tools', 'esp_now/common',
-        'esp_now/main', 'udp_now/main.cpp',
-        'communication/communication/driver.py')
+        'esp_now/main', 'udp_now/main.cpp')

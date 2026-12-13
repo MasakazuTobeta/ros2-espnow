@@ -1,4 +1,5 @@
 #pragma once
+#include <utility>
 #include "types.hpp"
 #include "../../esp_now/common/radio.hpp"
 #include <rcl/client.h>
@@ -7,6 +8,13 @@
 #include <functional>
 
 namespace host {
+// The radio header stores the name hash followed by the type hash, both big-endian.
+using EndpointId = uint64_t;
+inline EndpointId endpoint_id(uint32_t name, uint32_t type)
+{
+    return (uint64_t{name} << 32) | type;
+}
+
 class Rpc {
 public:
     Rpc(rcl_node_t *node, std::string name, std::string type, bool remote,
@@ -55,20 +63,13 @@ public:
         check(rcl_service_server_is_available(node_, &client_, &result), "server available");
         return result;
     }
-    bool take_request(rmw_request_id_t &header)
+    bool take(rmw_request_id_t &header)
     {
-        if (!server_.impl) return false;
-        auto result = rcl_take_request(&server_, &header, request.data);
-        if (result == RCL_RET_SERVICE_TAKE_FAILED) return false;
-        check(result, "take request");
-        return true;
-    }
-    bool take_response(rmw_request_id_t &header)
-    {
-        if (!client_.impl) return false;
-        auto result = rcl_take_response(&client_, &header, response.data);
-        if (result == RCL_RET_CLIENT_TAKE_FAILED) return false;
-        check(result, "take response");
+        if (remote ? !server_.impl : !client_.impl) return false;
+        auto result = remote ? rcl_take_request(&server_, &header, request.data)
+                             : rcl_take_response(&client_, &header, response.data);
+        if (result == (remote ? RCL_RET_SERVICE_TAKE_FAILED : RCL_RET_CLIENT_TAKE_FAILED)) return false;
+        check(result, remote ? "take request" : "take response");
         return true;
     }
     int64_t call()
@@ -86,9 +87,9 @@ public:
     TypeLibrary library;
     Message request, response;
     uint16_t operation = bridge::service_request;
-    uint32_t name_hash = 0, type_hash = 0;
+    EndpointId endpoint = 0;
     bool is_action() const { return operation != bridge::service_request; }
-    const char *discovery_kind() const { return is_action() ? "actions" : "services"; }
+    auto route() const { return std::make_pair(is_action(), endpoint); }
     bool conflict = false;
 private:
     rcl_node_t *node_;

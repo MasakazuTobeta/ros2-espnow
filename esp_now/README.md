@@ -1,7 +1,6 @@
 # ESP32 firmware
 
-The firmware connects a Linux host to ESP-NOW over USB. The default build uses
-the legacy byte-array protocol. The opt-in Spinel application shares logic with UDP-NOW and supports both
+The firmware connects a Linux host to ESP-NOW over USB. The Spinel application shares logic with UDP-NOW and supports both
 USB-only validation and native ESP-NOW bridging with the C++ driver. Serial
 and radio events wake the application; advertisements and retries retain their
 configured timing. See the [scheduling design](../docs/topic-latency.md#event-driven-firmware).
@@ -13,10 +12,10 @@ through its onboard USB-UART bridge. CI builds C3, S3 and C6 with ESP-IDF 5.4.
 
 | Profile | Purpose |
 | --- | --- |
-| Default | Legacy firmware. The tracked SDK configuration targets S3. |
+| Default | Spinel with native ESP-NOW. Select the target chip explicitly. |
 | `sdkconfig.spinel` | Radio-disabled Spinel validation harness. |
 | `sdkconfig.spinel` + `sdkconfig.xiao_c6` | XIAO C6 with 4 MB flash and an application heartbeat LED. |
-| Add `sdkconfig.esp_now` | Enable native ESP-NOW radio. |
+| Add `sdkconfig.esp_now` | Enable native ESP-NOW radio with explicit profiles. |
 
 Keep local builds under `.runtime/` and verify the connected device before
 flashing. See [TEST.md](../TEST.md#esp32-firmware) for build instructions and

@@ -9,7 +9,6 @@ without a Wi-Fi access point.
 | --- | --- |
 | On XIAO ESP32-C6 | Build the native Spinel [firmware profile](esp_now/README.md#build-profiles) and start the [C++ driver](bridge_driver/README.md#start). |
 | Without hardware | Run one [UDP-NOW emulator](udp_now/README.md) per virtual board and point each driver at its emulator's serial port. |
-| With the legacy byte-array interface | Use the default firmware profile with the [Python driver](communication/README.md). |
 
 Discovery, domain separation and forwarding have been verified with up to four
 XIAO ESP32-C6 boards. Sustained load and range remain open. The current release

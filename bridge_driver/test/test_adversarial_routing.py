@@ -1,4 +1,5 @@
 """Verify route isolation and Action correlation under simulated peer faults."""
+import json
 import os
 import struct
 import time
@@ -20,6 +21,27 @@ from test_topic_batch import TYPE, check_transfer
 
 SERVICE_CONFIG = f'services: [{{name: /sum, type: {SUM}, role: client}}]'
 ACTION_CONFIG = f'actions: [{{name: /fib, type: {ACTION}, role: client}}]'
+
+
+@pytest.mark.parametrize('payload', [
+    pytest.param(b'{"services":[', id='truncated-json'),
+    pytest.param(b'{"services":{}}', id='wrong-group-type'),
+    pytest.param(b'{"actions":[{"name_hash":42}]}', id='wrong-hash-type'),
+    pytest.param(b'{"topics":[]}\x00{}', id='embedded-nul'),
+    pytest.param(json.dumps({**descriptor('services', '/sum', SUM),
+                             'actions': [{'name_hash': '1234', 'type_hash': '00000000'}]}).encode(),
+                 id='invalid-after-valid-service'),
+])
+def test_invalid_advertisement_preserves_service(driver_pty, payload):
+    node, device, start, log = driver_pty
+    process = start(SERVICE_CONFIG)
+    client = service_client(node, device)
+    device.inject(B, 0x101, payload)
+    expect_error(process, log, 'Discarding invalid NCP notification')
+    # A partial registration from B would hide the existing proxy for A.
+    check_sum(node, device, client)
+    assert connection_state(node)['disconnect_count'] == 0
+    live(process, log)
 
 
 @pytest.mark.parametrize('fault', ['bad-crc', 'short-frame', 'short-body', 'short-stream-hashes'])

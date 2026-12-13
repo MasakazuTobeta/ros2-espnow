@@ -6,9 +6,10 @@
   <license>MIT</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>rclcpp</depend><depend>rcl</depend><depend>rmw</depend>
-  <depend>ament_index_cpp</depend><depend>rosidl_typesupport_introspection_cpp</depend>
+  <depend>rcpputils</depend><depend>rosidl_typesupport_introspection_cpp</depend>
   <depend>std_srvs</depend>
   <depend>rcl_interfaces</depend>
   <depend>action_msgs</depend><depend>yaml-cpp</depend>
+  <build_depend>nlohmann-json-dev</build_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>
