@@ -112,7 +112,7 @@ def test_bounded_advertisement_load_with_three_native_peers(devices):
     third = next((verified for candidate in candidates if candidate['mac'] not in used
                   if (verified := probe(candidate))), None)
     if third is None:
-        pytest.skip('Three native Spinel radios are required for advertisement load')
+        pytest.fail('Advertisement load requires three compatible native Spinel radios')
     participants = [*devices, third]
     with configured_hosts(participants) as (radios, macs):
         check_bounded_advertisement_load(radios, macs)

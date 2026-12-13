@@ -282,10 +282,10 @@ private:
                 connection_state(*response);
             });
     }
-    std::string mac_text() const
+    static std::string mac_text(bridge::ByteView address)
     {
         std::ostringstream mac;
-        for (auto byte : last_mac_) {
+        for (auto byte : address) {
             if (mac.tellp() > 0) mac << ':';
             mac << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
         }
@@ -305,7 +305,7 @@ private:
             {"switching", bool(mode_request_)},
             {"mode", current_mode(available)},
             {"bootloader", available && (bootloader_ || connected) ? Json(bootloader_) : Json(nullptr)},
-            {"mac", mac_text()},
+            {"mac", mac_text(bridge::bytes_view(last_mac_))},
             {"info_cached", !connected},
             {"profile_version", profile_version_},
             {"radio_payload_limit", radio_payload_limit_},
@@ -710,10 +710,22 @@ private:
                 receive_routed(reader, handle);
             } else if (property == bridge::selected_property) selected(value);
             else if (property == bridge::expired_property) context_expired(value);
+            else if (property == bridge::timeout_property) radio_ack_timeout(value);
         } catch (const std::exception &error) {
             RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
                 "Discarding invalid NCP notification: %s", error.what());
         }
+    }
+    void radio_ack_timeout(bridge::ByteView value)
+    {
+        bridge::Reader reader(value);
+        const auto destination = reader.take_view(6);
+        const auto id = reader.number(8, true);
+        const auto kind = reader.number(1);
+        if (kind > 1 || reader.remaining()) throw std::out_of_range("Radio ACK timeout notification");
+        RCLCPP_ERROR_THROTTLE(get_logger(), diagnostics_clock_, 5000,
+            "Radio ACK timeout for %s %016llx to %s", kind ? "response" : "request",
+            static_cast<unsigned long long>(id), mac_text(destination).c_str());
     }
     RemoteView &observe_peer(const Bytes &mac, uint32_t handle)
     {
