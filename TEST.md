@@ -65,8 +65,8 @@ For faults with an ERROR
 diagnostic, check the reason and require a valid follow-up operation within a
 deadline while the original process stays alive. For intentionally filtered
 traffic, check for no delivery or forwarding. For rejected ROS requests,
-check the return code. The radio ACK timeout diagnostic is a known gap
-reported as an expected failure after its liveness and response checks pass.
+check the return code. Verify that radio ACK exhaustion produces a throttled
+error and that a later valid response still completes the call.
 
 These suites cover host processes and the shared radio core. Physical RF
 interference, watchdog reset causes and firmware resource exhaustion are tracked
@@ -99,8 +99,8 @@ and after the announcements, then restores the three radios' configurations.
 BRIDGE_TEST_ADVERTISEMENT_LOAD=1 pytest -q tests/test_hardware.py
 ```
 
-The check is skipped unless explicitly enabled and three compatible
-devices respond. RF isolation is required for this test. The Docker
+The check is skipped unless explicitly enabled. Once enabled, the check
+requires three compatible devices. RF isolation is required for this test. The Docker
 network isolates IP traffic.
 
 ### Automatic hardware tests and consent

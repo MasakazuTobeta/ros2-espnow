@@ -62,6 +62,8 @@ def check_sum(node, device, client, value=7):
 @pytest.mark.parametrize(('property_id', 'payload'), [
     pytest.param(2000006, b'\x01\x00', id='short-routed-header'),
     pytest.param(2000008, bytes(7), id='short-selected-request-id'),
+    pytest.param(2000005, bytes(14), id='short-ack-timeout'),
+    pytest.param(2000005, bytes(14) + b'\x02', id='invalid-ack-timeout-kind'),
 ])
 def test_incomplete_notification_preserves_service(driver_pty, property_id, payload):
     node, device, start, log = driver_pty
@@ -236,7 +238,10 @@ def test_radio_retry_exhaustion_has_a_driver_diagnostic(driver_pty):
 
     # Exhausted radio ACKs describe the transport outcome, which can differ
     # from the application outcome. A valid response may still arrive.
-    device.reply(0, 6, 2000005, A + wire[:8] + b'\0')
+    for _ in range(3):
+        device.reply(0, 6, 2000005, A + wire[:8] + b'\0')
+    diagnostic = f"Radio ACK timeout for request {wire[:8].hex()} to {A.hex(':')}"
+    expect_error(process, log, diagnostic)
     device.inject(A, 0x302, wire[:8] + serialize_message(AddTwoInts.Response(sum=4)))
     until(pending.done, node)
     assert pending.result().sum == 4
@@ -244,6 +249,4 @@ def test_radio_retry_exhaustion_has_a_driver_diagnostic(driver_pty):
     assert connection_state(node)['disconnect_count'] == 0
     live(process, log)
 
-    errors = [line.lower() for line in log.read_text().splitlines() if '[ERROR]' in line]
-    if not any('ack' in line and 'timeout' in line for line in errors):
-        pytest.xfail('The driver does not yet log the NCP radio ACK timeout notification')
+    assert log.read_text().count(diagnostic) == 1
