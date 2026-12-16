@@ -38,13 +38,12 @@ public:
     {
         if (!radio_inflight_) return;
         radio_inflight_ = false;
-        if (radio_topic_key_) {
-            auto it = topic_pending_.find(*radio_topic_key_);
-            if (it != topic_pending_.end() && it->second.wire == radio_wire_) {
-                auto &topic = it->second;
-                topic.due = std::min(completed_at + topic.timing.interval, topic.timing.expires);
-            }
-            radio_topic_key_.reset();
+        if (radio_ack_key_) {
+            if (priority(bytes_view(*radio_wire_)) == exchanges)
+                arm_retry(pending_, completed_at);
+            else
+                arm_retry(topic_pending_, completed_at);
+            radio_ack_key_.reset();
         }
         radio_wire_.reset();
         finish_radio(radio_header_, success);
@@ -185,7 +184,7 @@ private:
         { return std::tie(mac, id, response) < std::tie(other.mac, other.id, other.response); }
         Bytes address() const { return Bytes(mac.begin(), mac.end()); }
     };
-    struct Pending { Wire wire; uint64_t due; unsigned attempts; };
+    static constexpr uint64_t receipt_retention_ms = 2000;
     static constexpr std::size_t topic_pending_limit = 128;
     static constexpr std::size_t topic_window_limit = 256;
     static constexpr unsigned topic_attempt_limit = 3;
@@ -233,15 +232,27 @@ private:
         erase_entries(topic_windows_, [this](const auto &entry) { return entry.second.expires <= now_; });
         next_topic_sweep_ = topic_windows_.empty() ? UINT64_MAX : now_ + 1000;
     }
-    struct TopicTiming { uint64_t interval, expires; };
-    struct TopicPending {
+    struct RetryTiming { uint64_t interval, expires; };
+    struct Pending {
         Wire wire;
-        TopicTiming timing;
-        Stream stream;
+        RetryTiming timing{exchange_retry_ms, UINT64_MAX};
         uint64_t due = UINT64_MAX;
         unsigned attempts = 0;
         bool queued = true;
+
+        uint64_t deadline(uint64_t start) const
+        { return std::min(start + timing.interval, timing.expires); }
     };
+    struct TopicPending : Pending { Stream stream; };
+
+    template<class Table>
+    void arm_retry(Table &table, uint64_t completed_at)
+    {
+        auto it = table.find(*radio_ack_key_);
+        if (it == table.end() || it->second.wire != radio_wire_) return;
+        auto &entry = it->second;
+        entry.due = entry.deadline(completed_at);
+    }
     uint64_t topic_deadline() const
     {
         auto due = next_topic_sweep_;
@@ -520,8 +531,7 @@ private:
         uint8_t header;
         uint64_t expires;
         Fanout *fanout = nullptr;
-        std::optional<AckKey> topic_key;
-        bool final_topic_retry = false;
+        std::optional<AckKey> ack_key;
     };
     void finish_fanout(Fanout *batch, unsigned result)
     {
@@ -547,32 +557,20 @@ private:
             }
         }
     }
-    void cancel_retries(const Transmission &entry)
-    {
-        const auto address = fixed_mac(entry.mac);
-        for (auto it = pending_.begin(); it != pending_.end();) {
-            if (it->first.mac == address && *it->second.wire == *entry.wire)
-                it = pending_.erase(it);
-            else ++it;
-        }
-        for (auto &queue : transmissions_)
-            queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const auto &queued) {
-                return !queued.header && queued.wire && queued.mac == entry.mac && *queued.wire == *entry.wire;
-            }), queue.end());
-    }
     void expire_queued()
     {
         for (auto &queue : transmissions_) {
             auto found = std::find_if(queue.begin(), queue.end(), [&](const auto &entry) {
-                return (entry.header || entry.fanout || entry.final_topic_retry) && entry.expires <= now_;
+                return (entry.header || entry.fanout) && entry.expires <= now_;
             });
             if (found == queue.end()) continue;
             auto expired = std::move(*found);
             queue.erase(found);
             ++tx_drops_;
-            if (expired.final_topic_retry) continue;
-            if (expired.topic_key) topic_pending_.erase(*expired.topic_key);
-            if (!expired.fanout) cancel_retries(expired);
+            if (expired.ack_key) {
+                if (expired.fanout) topic_pending_.erase(*expired.ack_key);
+                else pending_.erase(*expired.ack_key);
+            }
             if (expired.fanout) finish_fanout(expired.fanout, 12);
             else status(expired.header, 12);
         }
@@ -608,12 +606,12 @@ private:
     {
         return send(mac, std::make_shared<const Bytes>(std::move(wire)));
     }
-    bool send(Bytes mac, const Wire &wire, uint8_t header = 0, std::optional<AckKey> topic_key = {})
+    bool send(Bytes mac, const Wire &wire, uint8_t header = 0, std::optional<AckKey> ack_key = {})
     {
         if (queue_size() >= tx_capacity) { ++tx_drops_; return false; }
         auto group = priority(bytes_view(*wire));
         transmissions_[group].push_back({std::move(mac), wire, header, header ? now_ + queue_timeout_ms : UINT64_MAX,
-                                         nullptr, topic_key});
+                                         nullptr, ack_key});
         return true;
     }
     void finish_radio(uint8_t header, bool success)
@@ -628,23 +626,15 @@ private:
         if (group == queue_count) return;
         auto entry = std::move(transmissions_[group].front());
         transmissions_[group].pop_front();
-        if (entry.final_topic_retry) {
-            if (!valid_final_retry(entry)) { ++tx_drops_; return; }
-            entry.topic_key.reset();  // Cancellation ends at transport handoff.
-        }
-        if (!begin_topic_attempt(entry.topic_key)) { finish_fanout(entry.fanout, 1); return; }
+        if (!begin_attempt(group, entry.ack_key)) { finish_fanout(entry.fanout, 1); return; }
         radio_inflight_ = true;
         radio_header_ = entry.header;
         radio_destination_ = entry.mac;
         radio_fanout_ = entry.fanout;
-        radio_topic_key_ = entry.topic_key;
+        radio_ack_key_ = entry.ack_key;
         radio_wire_ = std::move(entry.wire);
         const bool success = radio_(entry.mac, *radio_wire_);
         if (!async_radio_ || !success) radio_complete(success);
-    }
-    bool valid_final_retry(const Transmission &entry) const
-    {
-        return now_ < entry.expires && peers_.count(entry.mac);
     }
     Endpoint routed_endpoint(const RadioFrame &frame)
     {
@@ -690,7 +680,7 @@ private:
         }
         queue_topic(header, wire, frame, destinations, timing);
     }
-    TopicTiming read_topic_timing(Reader &reader, uint16_t function) const
+    RetryTiming read_topic_timing(Reader &reader, uint16_t function) const
     {
         if (!reader.remaining()) return {default_topic_retry_ms, UINT64_MAX};
         if (!acknowledged_sample(function) || reader.remaining() != 5)
@@ -703,7 +693,7 @@ private:
     }
     void queue_topic(uint8_t header, ByteView wire, const RadioFrame &frame,
                      const Destinations &destinations,
-                     TopicTiming timing = {default_topic_retry_ms, UINT64_MAX})
+                     RetryTiming timing = {default_topic_retry_ms, UINT64_MAX})
     {
         const auto id = acknowledged_sample(frame.function) ? frame.payload.substr(0, 8) : ByteView{};
         Reader endpoint(frame.payload.substr(id.size()));
@@ -718,7 +708,7 @@ private:
             std::optional<AckKey> key;
             if (!id.empty()) {
                 key.emplace(address, id);
-                topic_pending_.emplace(*key, TopicPending{owned_wire, timing, stream});
+                topic_pending_.emplace(*key, TopicPending{{owned_wire, timing}, stream});
             }
             auto expires = std::min(now_ + queue_timeout_ms, timing.expires);
             transmissions_[streams].push_back({std::move(mac), owned_wire, 0, expires, &*fanout_, std::move(key)});
@@ -731,7 +721,7 @@ private:
             tx_drops_ += destinations.size();
             return 12;
         }
-        auto final = take_final_topic_retries(stream, destinations);
+        cancel_topic_retries(stream);
         if (destinations.empty()) return 0;
         const auto needed = queue_size() + destinations.size();
         if (needed > tx_capacity ||
@@ -739,38 +729,21 @@ private:
             tx_drops_ += destinations.size();
             return 12;
         }
-        const auto slots = std::min(final.size(), tx_capacity - needed);
-        for (std::size_t i = 0; i < slots; ++i) transmissions_[streams].push_back(std::move(final[i]));
         return 0;
     }
-    std::vector<Transmission> take_final_topic_retries(const Stream &stream, const Destinations &destinations)
+    void cancel_topic_retries(const Stream &stream)
     {
-        std::vector<Transmission> final;
         const auto previous = topic_pending_.size();
-        for (auto it = topic_pending_.begin(); it != topic_pending_.end();) {
-            const auto &sample = it->second;
-            if (sample.stream != stream || !sample.attempts) { ++it; continue; }
-            const auto expires = std::min(now_ + queue_timeout_ms, sample.timing.expires);
-            if (eligible_final_retry(it->first.mac, sample, expires, destinations))
-                final.push_back({it->first.address(), sample.wire, 0, expires, nullptr, it->first, true});
-            it = topic_pending_.erase(it);
-        }
+        erase_entries(topic_pending_, [&](const auto &entry) {
+            return entry.second.attempts && entry.second.stream == stream;
+        });
         if (topic_pending_.size() != previous) remove_stale_topic_retries();
-        return final;
-    }
-    bool eligible_final_retry(const Mac &mac, const TopicPending &sample, uint64_t expires,
-                              const Destinations &destinations) const
-    {
-        return sample.attempts < topic_attempt_limit && now_ < expires &&
-               std::binary_search(destinations.begin(), destinations.end(), mac) &&
-               !(radio_wire_ == sample.wire && fixed_mac(radio_destination_) == mac);
     }
     void remove_stale_topic_retries()
     {
         auto &queue = transmissions_[streams];
         queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const Transmission &entry) {
-            return !entry.fanout && !entry.final_topic_retry && entry.topic_key &&
-                   !topic_pending_.count(*entry.topic_key);
+            return !entry.fanout && entry.ack_key && !topic_pending_.count(*entry.ack_key);
         }), queue.end());
     }
     void routed_exchange(uint8_t header, uint32_t handle, const Destinations &destinations,
@@ -817,20 +790,22 @@ private:
     {
         const bool reliable = is_exchange(frame.function);
         if (reliable && frame.payload.size() < 8) { status(header, 3); return; }
-        if (reliable && pending_.size() >= pending_exchange_limit) { status(header, 12); return; }
+        std::optional<AckKey> key;
+        if (reliable) {
+            key.emplace(fixed_mac(mac), frame.payload.substr(0, 8), response_code(frame.function));
+            if (pending_.size() >= pending_exchange_limit || pending_.count(*key)) {
+                status(header, 12);
+                return;
+            }
+        }
         if (queue_size() >= tx_capacity) {
             ++tx_drops_;
             status(header, 12);
             return;
         }
         auto owned_wire = std::make_shared<const Bytes>(wire.begin(), wire.end());
-        if (!send(mac, owned_wire, header)) { status(header, 12); return; }
-        if (reliable) track(mac, owned_wire, frame);
-    }
-    void track(const Bytes &mac, const Wire &wire, const RadioFrame &frame)
-    {
-        AckKey key(fixed_mac(mac), frame.payload.substr(0, 8), response_code(frame.function));
-        pending_[key] = {wire, now_ + exchange_retry_ms, 1};
+        if (!send(mac, owned_wire, header, key)) { status(header, 12); return; }
+        if (key) pending_.emplace(*key, Pending{owned_wire});
     }
     bool forward(const Bytes &source, ByteView wire, bool advertisement)
     {
@@ -865,25 +840,22 @@ private:
     void acknowledge_topic(const AckKey &key)
     {
         auto it = topic_pending_.find(key);
-        if (it != topic_pending_.end() && it->second.attempts) {
-            const bool queued = it->second.queued;
-            topic_pending_.erase(it);
-            if (!queued) return;
-        }
-        // A superseded sample keeps its key only in the transmit queue.
-        auto &queue = transmissions_[streams];
-        auto retry = std::find_if(queue.begin(), queue.end(), [&](const Transmission &entry) {
-            return !entry.fanout && entry.topic_key && entry.topic_key->mac == key.mac &&
-                   entry.topic_key->id == key.id;
-        });
-        if (retry != queue.end()) queue.erase(retry);
+        if (it == topic_pending_.end() || !it->second.attempts) return;
+        const bool queued = it->second.queued;
+        topic_pending_.erase(it);
+        if (queued) remove_stale_topic_retries();
     }
     void acknowledge(const Bytes &source, const RadioFrame &frame)
     {
         if (frame.payload.size() != 8) return;
         AckKey key(fixed_mac(source), frame.payload, frame.function == response_ack);
         if (frame.function == topic_ack) acknowledge_topic(key);
-        else pending_.erase(key);
+        else {
+            auto it = pending_.find(key);
+            if (it == pending_.end() || !it->second.attempts) return;
+            if (it->second.queued) cancel_exchange_retry(it->second.wire);
+            pending_.erase(it);
+        }
     }
     bool fresh_topic(ByteView id, const Destinations &destinations) const
     {
@@ -917,20 +889,28 @@ private:
         if (next_topic_sweep_ == UINT64_MAX) next_topic_sweep_ = found->second.expires;
         return true;
     }
-    bool begin_topic_attempt(const std::optional<AckKey> &key)
+    bool begin_attempt(Queue group, const std::optional<AckKey> &key)
     {
         if (!key) return true;
+        if (group == exchanges) {
+            auto it = pending_.find(*key);
+            if (it == pending_.end()) return false;
+            auto &entry = it->second;
+            if (!entry.attempts) entry.timing.expires = now_ + receipt_retention_ms;
+            return start_attempt(entry);
+        }
         auto it = topic_pending_.find(*key);
         if (it == topic_pending_.end()) return false;
-        auto &topic = it->second;
-        if (now_ >= topic.timing.expires) {
-            topic_pending_.erase(it);
-            ++tx_drops_;
-            return false;
-        }
-        ++topic.attempts;
-        topic.queued = false;
-        topic.due = topic.timing.expires;  // Only lifespan runs during transmission.
+        if (now_ < it->second.timing.expires) return start_attempt(it->second);
+        topic_pending_.erase(it);
+        ++tx_drops_;
+        return false;
+    }
+    static bool start_attempt(Pending &entry)
+    {
+        ++entry.attempts;
+        entry.queued = false;
+        entry.due = entry.timing.expires;
         return true;
     }
     void retry_topics()
@@ -947,7 +927,7 @@ private:
                 it = topic_pending_.erase(it);
             } else {
                 entry.queued = true;
-                entry.due = std::min(now_ + entry.timing.interval, entry.timing.expires);
+                entry.due = entry.deadline(now_);
                 ++it;
             }
         }
@@ -975,27 +955,38 @@ private:
         if (!forward(source, wire, false)) return false;
         if (block == duplicates_.end()) block = duplicates_.try_emplace(key).first;
         block->second.seen |= bit;
-        block->second.expires = now_ + 2000;
+        block->second.expires = now_ + receipt_retention_ms;
         return true;
+    }
+    void cancel_exchange_retry(const Wire &wire)
+    {
+        auto &queue = transmissions_[exchanges];
+        auto it = std::find_if(queue.begin(), queue.end(),
+                               [&](const Transmission &entry) { return entry.wire == wire; });
+        if (it != queue.end()) queue.erase(it);
     }
     void retry()
     {
         for (auto it = pending_.begin(); it != pending_.end();) {
             auto &entry = it->second;
             if (entry.due > now_) { ++it; continue; }
-            if (entry.attempts >= exchange_attempt_limit) {
-                const auto &key = it->first;
-                Bytes event = key.address();
-                event.insert(event.end(), key.id.begin(), key.id.end());
-                event.push_back(key.response);
-                serial_message(timeout_property, event);
-                it = pending_.erase(it);
-            } else {
-                send(it->first.address(), entry.wire);
-                entry.due = now_ + exchange_retry_ms;
-                ++entry.attempts;
+            const auto &key = it->first;
+            if (!entry.queued && entry.attempts < exchange_attempt_limit && now_ < entry.timing.expires &&
+                send(key.address(), entry.wire, 0, key)) {
+                entry.queued = true;
+                entry.due = entry.deadline(now_);
                 ++it;
+                continue;
             }
+            if (entry.queued) {
+                cancel_exchange_retry(entry.wire);
+                ++tx_drops_;
+            }
+            Bytes event = key.address();
+            event.insert(event.end(), key.id.begin(), key.id.end());
+            event.push_back(key.response);
+            serial_message(timeout_property, event);
+            it = pending_.erase(it);
         }
     }
     static std::array<char, 9> descriptor_hex(uint32_t value)
@@ -1060,7 +1051,7 @@ private:
     Bytes radio_destination_;
     bool async_radio_ = false, radio_inflight_ = false;
     Wire radio_wire_;
-    std::optional<AckKey> radio_topic_key_;
+    std::optional<AckKey> radio_ack_key_;
     uint8_t radio_header_ = 0;
     std::optional<Fanout> fanout_;
     Fanout *radio_fanout_ = nullptr;

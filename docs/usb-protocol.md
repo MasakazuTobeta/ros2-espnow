@@ -94,7 +94,7 @@ with the existing exchange. The ESP resolves and validates that handle; Linux
 never supplies a destination MAC. Peer removal invalidates the handle, and a
 later peer registration receives a fresh handle.
 
-Every Topic recipient keeps the existing 500 ms queue-start deadline. Due
+Each initial Topic send has a 500 ms queue-start deadline per recipient. Due
 advertisements and ACKs retain priority between unicasts. Complete the single USB
 transaction after every recipient finishes or expires: OK if all succeed,
 FAILURE if a local send fails, or BUSY if any queued recipient expires. BUSY takes
