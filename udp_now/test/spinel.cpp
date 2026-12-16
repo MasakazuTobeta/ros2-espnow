@@ -315,6 +315,32 @@ void duplicate_cache_admission()
     require(forwarded == 105 && acks == 107);
 }
 
+void opposite_directions_with_the_same_id_retry_independently()
+{
+    using namespace bridge;
+    const Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2}, id{0,1,2,3,4,5,6,255};
+    std::vector<uint16_t> sent;
+    NetworkCore core(local, [&](const auto &, const auto &wire) {
+        sent.push_back(parse_radio(wire).function);
+        return true;
+    }, [](const auto &) { return true; });
+    core.usb(command(4, peers_property, peer));
+    for (auto code : {service_request, service_response}) {
+        auto wire = radio_frame(0, code, local, id);
+        Bytes value = peer;
+        number(value, wire.size(), 2);
+        value.insert(value.end(), wire.begin(), wire.end());
+        core.usb(command(3, stream_property, value));
+        core.tick(0);
+    }
+    core.receive(peer, radio_frame(0, request_ack, peer, id));
+    core.tick(100);
+    core.tick(101);
+    core.receive(peer, radio_frame(0, response_ack, peer, id));
+    core.tick(201);
+    require(sent == std::vector<uint16_t>{service_request, service_response, service_response});
+}
+
 void wrong_ack_leaves_exchange_bounded()
 {
     const bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2}, other{2,0,0,0,0,3};
@@ -454,6 +480,7 @@ int main()
     retry_deadline_after_idle();
     mixed_rpc_receipts();
     duplicate_cache_admission();
+    opposite_directions_with_the_same_id_retry_independently();
     wrong_ack_leaves_exchange_bounded();
     serial_backpressure_allows_a_reliable_retry();
     short_advertisement_bursts_preserve_progress(true);

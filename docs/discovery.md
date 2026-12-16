@@ -251,6 +251,10 @@ After validating the envelope, route requests by both hashes. Process a response
 
 Use two distinct function codes in the common envelope, one acknowledging a request and one acknowledging a response. Each ACK carries exactly the original 8-byte request ID, for a payload length of 8 and a total frame size of 22 bytes including CRC. After validating the envelope, stop retries only for a pending transmission whose destination MAC matches the actual ACK source and whose request ID and request/response kind both match. Receiving an ACK never generates another ACK.
 
+The shared core stores each pending ACK key inline (six-byte MAC, eight-byte
+ID and direction). Topic and Feedback share a separate table from Service
+and Action exchanges. Queue entries without ACK tracking have no key.
+
 Test a delayed request ACK while a response with the same ID is awaiting acknowledgment. Verify that the response remains pending until a response ACK arrives from its destination. Also test a wrong source MAC and a mismatched ID.
 
 ## Verification
