@@ -48,6 +48,8 @@ def test_firmware(target, tmp_path):
         'idf.py -B build -D SDKCONFIG=/tmp/sdkconfig-spinel '
         f'{profile}-D IDF_TARGET="$target" build && cd build && shift && cp --parents "$@" /out/ && '
         'grep -qx CONFIG_BRIDGE_ESP_NOW=y /tmp/sdkconfig-spinel && '
+        '! grep -Ex "CONFIG_ESP_WIFI_(SOFTAP_SUPPORT|ENTERPRISE_SUPPORT|ENABLE_WPA3_SAE|ENABLE_WPA3_OWE_STA)=y" '
+        '/tmp/sdkconfig-spinel && '
         'python3 /src/test/check_watchdog_config.py /tmp/sdkconfig-spinel', 'bash', target, *artifacts)
     manifest = json.loads((output / 'flasher_args.json').read_text())
     assert set(manifest['flash_files'].values()) == set(artifacts[:-1])
