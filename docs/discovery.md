@@ -143,6 +143,10 @@ of the exact YAML name and canonical type, each as eight lowercase hex digits.
 For example, `state` and `/state` have different hashes. Namespace expansion
 applies only to local ROS names. Hash collisions are accepted.
 
+ESP-NOW and UDP-NOW serialize advertisements with cJSON into a bounded buffer.
+If serialization fails, the core counts a TX drop and retries from the same
+descriptor on the next advertisement tick.
+
 ```json
 {"topics":[{"name_hash":"12345678","type_hash":"abcdef01"}],"services":[],"actions":[]}
 ```

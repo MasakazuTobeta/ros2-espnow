@@ -159,11 +159,10 @@ retained trials or excessive direct-baseline latency; inspect `status.json`
 and raw errors. Setup failures retain partial evidence when available. The hardware measurement
 is opt-in. Hardware-free aggregation/timestamp/framing checks run in pytest.
 
-Some Jazzy Fast DDS RMW releases can cause spurious QoS-event wakeups that
-starve Python executor workers. The measurement utility uses dedicated Topic
-reception and cooperative RPC scheduling as a local workaround; the p95 gate
-checks measurement quality. The existing middleware fix is
-[rmw_fastrtps#972](https://github.com/ros2/rmw_fastrtps/pull/972).
+Jazzy Fast DDS releases without the QoS event wakeup fix can starve Python
+executor workers. Use a verified RMW build with the fix for all Python ROS 2
+measurements. Follow the [RMW verification procedure](../TEST.md#python-ros-2-experiments).
+The p95 gate checks the direct baseline before accepting results.
 
 See the [Topic latency evaluation](topic-latency.md) for scheduling changes and
 measured latency/CPU tradeoffs on two XIAO ESP32-C6 boards.

@@ -7,8 +7,6 @@
 #include <map>
 #include <memory>
 #include <set>
-#include <sstream>
-#include <iomanip>
 #include <string>
 #include <deque>
 #include <array>
@@ -132,7 +130,7 @@ public:
         expire_queued();
         if (enabled_ && now >= next_advertisement_) {
             next_advertisement_ = now + 1000;
-            advertise();
+            if (!advertise()) ++tx_drops_;
         }
         retry();
         retry_topics();
@@ -957,30 +955,53 @@ private:
             }
         }
     }
-    std::string descriptor(std::size_t index)
+    static std::array<char, 9> descriptor_hex(uint32_t value)
     {
-        Reader reader(bytes_view(configuration_).substr(index + 1));
-        auto name = reader.number(4);
-        auto type = reader.number(4);
-        std::ostringstream out;
-        out << "{\"name_hash\":\"" << std::hex << std::setfill('0') << std::setw(8)
-            << name << "\",\"type_hash\":\"" << std::setw(8) << type << "\"}";
-        return out.str();
+        std::array<char, 9> hex{};
+        for (std::size_t i = 8; i > 0; --i, value >>= 4)
+            hex[i - 1] = "0123456789abcdef"[value & 15];
+        return hex;
     }
-    void advertise()
+
+    static bool append_descriptor(cJSON *group, Reader reader)
+    {
+        const auto name = descriptor_hex(reader.number(4));
+        const auto type = descriptor_hex(reader.number(4));
+        auto *entry = cJSON_CreateObject();
+        if (!entry) return false;
+        if (!cJSON_AddItemToArray(group, entry)) {
+            cJSON_Delete(entry);
+            return false;
+        }
+        return cJSON_AddStringToObject(entry, "name_hash", name.data()) &&
+               cJSON_AddStringToObject(entry, "type_hash", type.data());
+    }
+
+    bool advertise()
     {
         const std::size_t count = (configuration_.size() - 4) / 9;
-        std::array<std::string, 3> groups;
+        std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_CreateObject(), cJSON_Delete);
+        if (!root) return false;
+        const std::array groups{cJSON_AddArrayToObject(root.get(), "topics"),
+                                cJSON_AddArrayToObject(root.get(), "services"),
+                                cJSON_AddArrayToObject(root.get(), "actions")};
+        if (std::find(groups.begin(), groups.end(), nullptr) != groups.end()) return false;
+        auto cursor = cursor_;
         for (std::size_t n = 0; n < std::min(count, descriptors_per_advertisement); ++n) {
-            auto index = 4 + cursor_ * 9;
-            auto &group = groups[configuration_[index]];
-            if (!group.empty()) group += ",";
-            group += descriptor(index);
-            cursor_ = (cursor_ + 1) % count;
+            const auto index = 4 + cursor * 9;
+            if (!append_descriptor(groups[configuration_[index]],
+                                   Reader(bytes_view(configuration_).substr(index + 1)))) return false;
+            cursor = (cursor + 1) % count;
         }
-        std::string json = "{\"topics\":[" + groups[0] + "],\"services\":[" +
-                           groups[1] + "],\"actions\":[" + groups[2] + "]}";
-        send(broadcast, radio_frame(scope_, advertisement_code, mac_, Bytes(json.begin(), json.end())));
+        // cJSON requires up to five bytes of extra output space.
+        std::array<char, radio_frame_limit + 5> json;
+        if (!cJSON_PrintPreallocated(root.get(), json.data(), json.size(), false)) return false;
+        root.reset();
+        const auto length = std::char_traits<char>::length(json.data());
+        if (length + radio_envelope_size > radio_frame_limit) return false;
+        send(broadcast, radio_frame(scope_, advertisement_code, mac_, Bytes(json.data(), json.data() + length)));
+        cursor_ = cursor;
+        return true;
     }
 
     std::array<std::deque<Transmission>, queue_count> transmissions_;

@@ -17,6 +17,10 @@ through its onboard USB-UART bridge. CI builds C3, S3 and C6 with ESP-IDF 5.4.
 | `sdkconfig.spinel` + `sdkconfig.xiao_c6` | XIAO C6 with 4 MB flash and an application heartbeat LED. |
 | Add `sdkconfig.esp_now` | Enable native ESP-NOW radio with explicit profiles. |
 
+The native ESP-NOW profile uses station mode without joining an access point.
+It disables SoftAP, Enterprise Wi-Fi, WPA3-SAE, and OWE to reduce flash usage.
+Use a fresh local sdkconfig to apply the profile defaults.
+
 Keep local builds under `.runtime/` and verify the connected device before
 flashing. See [TEST.md](../TEST.md#esp32-firmware) for build instructions and
 [firmware bring-up](../docs/firmware-bringup.md) for board configuration, USB
