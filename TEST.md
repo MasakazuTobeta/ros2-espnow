@@ -18,6 +18,16 @@ Localhost discovery still allows radio forwarding. Check remaps and relays for
 loops before testing. For three peers, publish one unique sample on A after
 discovery. Verify one delivery each on B and C and no reflection to A.
 
+### Python ROS 2 experiments
+
+Use an RMW build with the QoS event wakeup fix whenever an experiment runs
+Python ROS 2 nodes. For Jazzy with Fast DDS, use a build that contains
+[rmw_fastrtps PR #972](https://github.com/ros2/rmw_fastrtps/pull/972).
+Apply the verified build to every participating container or host. Before
+collecting results, verify the RMW identifier and the loaded library path in
+the Python process. Record the library hash and the fix revision or package
+version. If the fix cannot be verified, stop the Python experiment.
+
 ## Required Checks
 
 - Add or update unit tests for changed behavior. For a bug fix, include a regression test that fails on the original implementation. Use simulated serial input for host tests so they can run in CI without hardware.

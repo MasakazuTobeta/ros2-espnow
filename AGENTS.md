@@ -19,6 +19,7 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for repository language, design, imple
 ## Working Practices
 
 - During a session, match the language of the user's messages for explanations, progress updates, questions, and final responses.
+- When using Python ROS 2 nodes for experiments or measurements, use a verified RMW build with the QoS event wakeup fix. Follow [TEST.md](TEST.md#python-ros-2-experiments).
 - Check `git status` and relevant files before making changes, and preserve existing uncommitted work.
 - Read related READMEs, implementation, configuration, and tests before editing.
 - If documentation and implementation disagree, inspect the implementation and build configuration, and report the discrepancy.
