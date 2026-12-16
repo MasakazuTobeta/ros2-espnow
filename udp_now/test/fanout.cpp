@@ -196,7 +196,7 @@ void advertisements_and_acks_keep_priority()
 void retry_only_the_unacknowledged_destination()
 {
     Rig rig;
-    const Bytes id(8, 17);
+    const Bytes id(8, 0);
     Bytes payload = id;
     payload.insert(payload.end(), 8, 125);
     rig.core.usb(rig.batch(bridge::radio_frame(0, bridge::acknowledged_topic_code, rig.local, payload)));
@@ -209,7 +209,11 @@ void retry_only_the_unacknowledged_destination()
         rig.core.receive(mac, bridge::radio_frame(0, code, mac, value));
     };
     ack(rig.first, bridge::topic_ack, id);
-    ack(rig.second, bridge::topic_ack, Bytes(8, 18));
+    auto different = id;
+    different.back() ^= 1;
+    ack(rig.second, bridge::topic_ack, different);
+    ack(rig.second, bridge::topic_ack, Bytes(7, 0));
+    ack(rig.second, bridge::topic_ack, Bytes(9, 0));
     ack(rig.second, bridge::request_ack, id);
     rig.core.tick(11);
     require(rig.sent.size() == 2);

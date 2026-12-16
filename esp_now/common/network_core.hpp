@@ -54,7 +54,7 @@ public:
             notify_expired(mac, peer->second);
             learned_.erase(peer);
         }
-        erase_entries(pending_, [&mac](const auto &entry) { return entry.second.mac == mac; });
+        erase_entries(pending_, [address = fixed_mac(mac)](const auto &entry) { return entry.first.mac == address; });
         discard_peer_transmissions(mac);
     }
     void usb(const Bytes &data)
@@ -161,7 +161,22 @@ private:
     static constexpr std::size_t descriptors_per_advertisement = 29;
 
     using Wire = std::shared_ptr<const Bytes>;
-    struct Pending { Bytes mac; Wire wire; Bytes id; bool response; uint64_t due; unsigned attempts; };
+    struct AckKey {
+        Mac mac;
+        std::array<uint8_t, 8> id;
+        bool response;
+
+        AckKey(const Mac &address, ByteView bytes, bool reply = false)
+            : mac(address), response(reply)
+        {
+            if (bytes.size() != id.size()) throw std::out_of_range("ACK ID length");
+            std::copy(bytes.begin(), bytes.end(), id.begin());
+        }
+        bool operator<(const AckKey &other) const
+        { return std::tie(mac, id, response) < std::tie(other.mac, other.id, other.response); }
+        Bytes address() const { return Bytes(mac.begin(), mac.end()); }
+    };
+    struct Pending { Wire wire; uint64_t due; unsigned attempts; };
     static constexpr std::size_t topic_pending_limit = 128;
     static constexpr std::size_t topic_window_limit = 256;
     static constexpr unsigned topic_attempt_limit = 3;
@@ -211,7 +226,6 @@ private:
     }
     struct TopicTiming { uint64_t interval, expires; };
     struct TopicPending {
-        Bytes mac;
         Wire wire;
         TopicTiming timing;
         Stream stream;
@@ -256,10 +270,11 @@ private:
         for (const auto &queue : transmissions_)
             for (const auto &entry : queue)
                 if (entry.mac == mac) return true;
+        const auto address = fixed_mac(mac);
         for (const auto &entry : pending_)
-            if (entry.second.mac == mac) return true;
+            if (entry.first.mac == address) return true;
         for (const auto &entry : topic_pending_)
-            if (entry.second.mac == mac) return true;
+            if (entry.first.mac == address) return true;
         return false;
     }
     void expire_discovery()
@@ -444,7 +459,7 @@ private:
         if (insert) peers_.insert(mac);
         else {
             peers_.erase(mac);
-            erase_entries(topic_pending_, [&mac](const auto &entry) { return entry.second.mac == mac; });
+            erase_entries(topic_pending_, [address = fixed_mac(mac)](const auto &entry) { return entry.first.mac == address; });
         }
         return true;
     }
@@ -496,7 +511,7 @@ private:
         uint8_t header;
         uint64_t expires;
         Fanout *fanout = nullptr;
-        Bytes topic_key{};
+        std::optional<AckKey> topic_key;
         bool final_topic_retry = false;
     };
     void finish_fanout(Fanout *batch, unsigned result)
@@ -525,8 +540,9 @@ private:
     }
     void cancel_retries(const Transmission &entry)
     {
+        const auto address = fixed_mac(entry.mac);
         for (auto it = pending_.begin(); it != pending_.end();) {
-            if (it->second.mac == entry.mac && *it->second.wire == *entry.wire)
+            if (it->first.mac == address && *it->second.wire == *entry.wire)
                 it = pending_.erase(it);
             else ++it;
         }
@@ -546,7 +562,7 @@ private:
             queue.erase(found);
             ++tx_drops_;
             if (expired.final_topic_retry) continue;
-            if (!expired.topic_key.empty()) topic_pending_.erase(expired.topic_key);
+            if (expired.topic_key) topic_pending_.erase(*expired.topic_key);
             if (!expired.fanout) cancel_retries(expired);
             if (expired.fanout) finish_fanout(expired.fanout, 12);
             else status(expired.header, 12);
@@ -583,11 +599,11 @@ private:
     {
         return send(mac, std::make_shared<const Bytes>(std::move(wire)));
     }
-    bool send(const Bytes &mac, const Wire &wire, uint8_t header = 0, const Bytes &topic_key = {})
+    bool send(Bytes mac, const Wire &wire, uint8_t header = 0, std::optional<AckKey> topic_key = {})
     {
         if (queue_size() >= tx_capacity) { ++tx_drops_; return false; }
         auto group = priority(bytes_view(*wire));
-        transmissions_[group].push_back({mac, wire, header, header ? now_ + queue_timeout_ms : UINT64_MAX,
+        transmissions_[group].push_back({std::move(mac), wire, header, header ? now_ + queue_timeout_ms : UINT64_MAX,
                                          nullptr, topic_key});
         return true;
     }
@@ -691,10 +707,10 @@ private:
         fanout_.emplace(Fanout{header, destinations.size()});
         for (const auto &address : destinations) {
             Bytes mac(address.begin(), address.end());
-            Bytes key;
+            std::optional<AckKey> key;
             if (!id.empty()) {
-                key = exchange_key(mac, id, false);
-                topic_pending_.emplace(key, TopicPending{mac, owned_wire, timing, stream});
+                key.emplace(address, id);
+                topic_pending_.emplace(*key, TopicPending{owned_wire, timing, stream});
             }
             auto expires = std::min(now_ + queue_timeout_ms, timing.expires);
             transmissions_[streams].push_back({std::move(mac), owned_wire, 0, expires, &*fanout_, std::move(key)});
@@ -727,25 +743,25 @@ private:
             const auto &sample = it->second;
             if (sample.stream != stream || !sample.attempts) { ++it; continue; }
             const auto expires = std::min(now_ + queue_timeout_ms, sample.timing.expires);
-            if (eligible_final_retry(sample, expires, destinations))
-                final.push_back({sample.mac, sample.wire, 0, expires, nullptr, {}, true});
+            if (eligible_final_retry(it->first.mac, sample, expires, destinations))
+                final.push_back({it->first.address(), sample.wire, 0, expires, nullptr, {}, true});
             it = topic_pending_.erase(it);
         }
         if (topic_pending_.size() != previous) remove_stale_topic_retries();
         return final;
     }
-    bool eligible_final_retry(const TopicPending &sample, uint64_t expires,
+    bool eligible_final_retry(const Mac &mac, const TopicPending &sample, uint64_t expires,
                               const Destinations &destinations) const
     {
         return sample.attempts < topic_attempt_limit && now_ < expires &&
-               std::binary_search(destinations.begin(), destinations.end(), fixed_mac(sample.mac)) &&
-               !(radio_wire_ == sample.wire && radio_destination_ == sample.mac);
+               std::binary_search(destinations.begin(), destinations.end(), mac) &&
+               !(radio_wire_ == sample.wire && fixed_mac(radio_destination_) == mac);
     }
     void remove_stale_topic_retries()
     {
         auto &queue = transmissions_[streams];
         queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const Transmission &entry) {
-            return !entry.fanout && !entry.topic_key.empty() && !topic_pending_.count(entry.topic_key);
+            return !entry.fanout && entry.topic_key && !topic_pending_.count(*entry.topic_key);
         }), queue.end());
     }
     void routed_exchange(uint8_t header, uint32_t handle, const Destinations &destinations,
@@ -804,9 +820,8 @@ private:
     }
     void track(const Bytes &mac, const Wire &wire, const RadioFrame &frame)
     {
-        Bytes id(frame.payload.begin(), frame.payload.begin() + 8);
-        bool response = response_code(frame.function);
-        pending_[exchange_key(mac, id, response)] = {mac, wire, id, response, now_ + exchange_retry_ms, 1};
+        AckKey key(fixed_mac(mac), frame.payload.substr(0, 8), response_code(frame.function));
+        pending_[key] = {wire, now_ + exchange_retry_ms, 1};
     }
     bool forward(const Bytes &source, ByteView wire, bool advertisement)
     {
@@ -841,17 +856,18 @@ private:
     void acknowledge(const Bytes &source, const RadioFrame &frame)
     {
         if (frame.payload.size() != 8) return;
+        AckKey key(fixed_mac(source), frame.payload, frame.function == response_ack);
         if (frame.function == topic_ack) {
-            auto it = topic_pending_.find(exchange_key(source, frame.payload, false));
+            auto it = topic_pending_.find(key);
             if (it != topic_pending_.end() && it->second.attempts) topic_pending_.erase(it);
             return;
         }
-        pending_.erase(exchange_key(source, frame.payload, frame.function == response_ack));
+        pending_.erase(key);
     }
     bool fresh_topic(ByteView id, const Destinations &destinations) const
     {
         return std::none_of(destinations.begin(), destinations.end(), [&](const Mac &mac) {
-            return topic_pending_.count(exchange_key(mac, id, false));
+            return topic_pending_.count(AckKey(mac, id));
         });
     }
     void receive_topic(const Bytes &source, ByteView wire, const RadioFrame &frame)
@@ -880,10 +896,10 @@ private:
         if (next_topic_sweep_ == UINT64_MAX) next_topic_sweep_ = found->second.expires;
         return true;
     }
-    bool begin_topic_attempt(const Bytes &key)
+    bool begin_topic_attempt(const std::optional<AckKey> &key)
     {
-        if (key.empty()) return true;
-        auto it = topic_pending_.find(key);
+        if (!key) return true;
+        auto it = topic_pending_.find(*key);
         if (it == topic_pending_.end()) return false;
         auto &topic = it->second;
         if (now_ >= topic.timing.expires) {
@@ -904,7 +920,7 @@ private:
             if (entry.queued || entry.attempts >= topic_attempt_limit || now_ >= entry.timing.expires) {
                 ++tx_drops_;
                 it = topic_pending_.erase(it);
-            } else if (!send(entry.mac, entry.wire, 0, it->first)) {
+            } else if (!send(it->first.address(), entry.wire, 0, it->first)) {
                 it = topic_pending_.erase(it);
             } else {
                 entry.queued = true;
@@ -944,13 +960,14 @@ private:
             auto &entry = it->second;
             if (entry.due > now_) { ++it; continue; }
             if (entry.attempts >= exchange_attempt_limit) {
-                Bytes event = entry.mac;
-                event.insert(event.end(), entry.id.begin(), entry.id.end());
-                event.push_back(entry.response);
+                const auto &key = it->first;
+                Bytes event = key.address();
+                event.insert(event.end(), key.id.begin(), key.id.end());
+                event.push_back(key.response);
                 serial_message(timeout_property, event);
                 it = pending_.erase(it);
             } else {
-                send(entry.mac, entry.wire);
+                send(it->first.address(), entry.wire);
                 entry.due = now_ + exchange_retry_ms;
                 ++entry.attempts;
                 ++it;
@@ -1031,9 +1048,9 @@ private:
     uint16_t scope_ = 0;
     uint64_t now_ = 0, next_advertisement_ = 0;
     std::size_t cursor_ = 0;
-    std::map<Bytes, Pending> pending_;
+    std::map<AckKey, Pending> pending_;
     std::map<ReceiptKey, Receipts> duplicates_;
-    std::map<Bytes, TopicPending> topic_pending_;
+    std::map<AckKey, TopicPending> topic_pending_;
     std::map<TopicSource, TopicWindow> topic_windows_;
     uint64_t next_topic_sweep_ = UINT64_MAX;
     uint32_t tx_ok_ = 0, tx_failed_ = 0, rx_count_ = 0, tx_drops_ = 0, rx_drops_ = 0;
