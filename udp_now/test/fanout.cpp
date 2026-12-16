@@ -255,9 +255,10 @@ void delayed_ack_cancels_a_queued_retry()
     payload.insert(payload.end(), 8, 125);
     rig.core.usb(rig.batch(bridge::radio_frame(0, bridge::acknowledged_topic_code, rig.local, payload)));
     rig.core.tick(1);
+    rig.core.radio_complete(true);
+    rig.core.tick(2);
     rig.core.tick(11);
     rig.core.receive(rig.first, bridge::radio_frame(0, bridge::topic_ack, rig.first, id));
-    rig.core.radio_complete(true);
     rig.core.tick(12);
     rig.core.radio_complete(true);
     rig.core.receive(rig.second, bridge::radio_frame(0, bridge::topic_ack, rig.second, id));
@@ -344,6 +345,35 @@ void enqueue_final_retry_only_for_unacknowledged_destination()
     require(rig.topic_ids.size() == 5);
 }
 
+void a_late_ack_cancels_only_the_matching_final_retry()
+{
+    Rig rig;
+    rig.core.usb(rig.batch(topic_sample(rig.local, 1)));
+    for (auto now : {1, 2}) {
+        rig.core.tick(now);
+        rig.core.radio_complete(true);
+    }
+    rig.replies.clear();
+    rig.core.usb(rig.batch(topic_sample(rig.local, 2)));
+    auto ack = [&](const Bytes &mac, uint16_t code, uint8_t id) {
+        rig.core.receive(mac, bridge::radio_frame(0, code, mac, Bytes(8, id)));
+    };
+    ack(rig.second, bridge::request_ack, 1);
+    ack(rig.second, bridge::topic_ack, 3);
+    ack(rig.first, bridge::topic_ack, 1);
+    for (auto now : {3, 4, 5}) {
+        rig.core.tick(now);
+        rig.core.radio_complete(true);
+    }
+    rig.status(0);
+    require(rig.sent == std::vector<Bytes>({rig.first, rig.second, rig.second, rig.first, rig.second}));
+    require(rig.topic_ids == Bytes({1, 1, 1, 2, 2}));
+    ack(rig.first, bridge::topic_ack, 2);
+    ack(rig.second, bridge::topic_ack, 2);
+    rig.core.tick(100);
+    require(rig.sent.size() == 5);
+}
+
 void an_inflight_retry_is_the_final_attempt()
 {
     Rig rig;
@@ -416,6 +446,67 @@ Bytes feedback(const Bytes &source, uint8_t id, uint8_t goal)
     payload.insert(payload.end(), 16, goal);
     payload.push_back(42);
     return bridge::radio_frame(0, bridge::acknowledged_feedback_code, source, payload);
+}
+
+void feedback_final_retry_is_cancellable_until_dispatch()
+{
+    Rig rig;
+    rig.core.usb(rig.batch(feedback(rig.local, 1, 7), 1));
+    rig.core.tick(0);
+    rig.core.radio_complete(true);
+    rig.core.usb(rig.batch(feedback(rig.local, 2, 7), 1));
+    rig.core.receive(rig.first, bridge::radio_frame(0, bridge::topic_ack, rig.first, Bytes(8, 1)));
+    rig.core.tick(1);
+    require(rig.topic_ids == Bytes({1, 2}));
+}
+
+void each_attempt_waits_for_completion_before_starting_its_ack_timer()
+{
+    Rig rig;
+    rig.core.usb(rig.batch(feedback(rig.local, 1, 7), 1));
+    rig.core.tick(0);
+    unsigned attempts = 0;
+    for (unsigned completion : {30u, 80u, 130u}) {
+        rig.core.tick(completion - 20);
+        rig.core.tick(completion + 2);
+        rig.core.radio_complete(true, completion);
+        require(rig.core.next_deadline() == completion + 10);
+        rig.core.tick(completion + 9);
+        require(rig.sent.size() == ++attempts);
+        rig.core.tick(completion + 10);
+    }
+    require(rig.topic_ids == Bytes({1, 1, 1}));
+    rig.status(0);
+}
+
+void an_early_ack_cannot_be_rearmed_by_completion()
+{
+    Rig rig;
+    rig.core.usb(rig.batch(feedback(rig.local, 1, 7), 1));
+    rig.core.tick(0);
+    rig.core.receive(rig.first, bridge::radio_frame(0, bridge::topic_ack, rig.first, Bytes(8, 1)));
+    rig.core.tick(30);
+    rig.core.radio_complete(true);
+    rig.core.tick(40);
+    require(rig.topic_ids == Bytes{1});
+    rig.status(0);
+}
+
+void a_queued_retry_still_expires_after_one_interval()
+{
+    Rig rig;
+    rig.core.usb(rig.batch(topic_sample(rig.local, 1)));
+    rig.core.tick(0);
+    rig.core.radio_complete(true);
+    rig.core.tick(1);  // Second destination occupies the radio.
+    rig.core.tick(10);
+    rig.core.tick(20);
+    rig.core.receive(rig.second, bridge::radio_frame(0, bridge::topic_ack, rig.second, Bytes(8, 1)));
+    rig.core.radio_complete(true);
+    rig.core.tick(21);
+    rig.core.tick(31);
+    require(rig.sent == std::vector<Bytes>({rig.first, rig.second}));
+    rig.status(0);
 }
 
 void feedback_retries_are_per_goal()
@@ -493,6 +584,10 @@ void feedback_supersession_and_expiry()
 
 int main()
 {
+    each_attempt_waits_for_completion_before_starting_its_ack_timer();
+    an_early_ack_cannot_be_rearmed_by_completion();
+    a_queued_retry_still_expires_after_one_interval();
+    feedback_final_retry_is_cancellable_until_dispatch();
     feedback_retries_are_per_goal();
     feedback_requires_a_live_goal_route();
     feedback_ack_requires_admission_and_deduplicates_per_goal();
@@ -510,6 +605,7 @@ int main()
     finite_topic_lifetime_stops_retries_at_expiry();
     queued_retries_send_once_before_the_new_sample();
     enqueue_final_retry_only_for_unacknowledged_destination();
+    a_late_ack_cancels_only_the_matching_final_retry();
     an_inflight_retry_is_the_final_attempt();
     different_topic_preserves_retries();
     topic_window_handles_bursts_delayed_retries_and_new_sessions();

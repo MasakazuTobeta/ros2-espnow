@@ -214,7 +214,10 @@ removes windows idle for at least five seconds. At capacity, it drops samples
 from new streams without an ACK until a slot becomes available.
 
 The sender retries only unacknowledged destinations at 10 ms intervals,
-up to two retries per destination. A full queue can prevent a retry. The
+up to two retries per destination. The ACK interval starts at the ESP-NOW
+send callback or synchronous transport completion. An earlier ACK cancels
+tracking immediately. A retry waiting in the queue expires after one retry
+interval. A full queue can also prevent a retry. The
 sender reports exhaustion in its radio drop counter. The USB submission reply
 still reports the initial send status. Firmware and drivers on both ends must
 support the acknowledged Topic format. Receivers still accept legacy
@@ -229,12 +232,15 @@ A newer sample with the same Topic name and type hashes ends ACK tracking for
 the prior sample. For a still-subscribed destination that has not ACKed, send
 the prior sample once before the new sample when its lifetime and retry budget
 allow. Reuse a queued retry and count a retry already handed to the radio as
-the final attempt. Do not wait for an ACK on this last attempt. Reserve room
-for the new sample before adding any final retries.
+the final attempt. A matching Topic ACK processed before the transport
+takes the queued final retry cancels it for that destination only. Once
+submitted, the final attempt has no ACK timer. Reserve room for the new
+sample before adding any final retries.
 
 Before publishing, verify the scope, function, sender MAC, length and CRC, and
 match both hashes to a local `rx` entry. Use sequence-focused tests to verify
 the retry limit, the ACK source, and duplicate suppression after a lost ACK.
+Delay send completion past two intervals and test ACKs on both sides of it.
 
 ### Service and Action request/response data
 
