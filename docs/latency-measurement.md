@@ -177,3 +177,18 @@ Feedback, Result and cancellation.
 
 For repeated request-only and response-only throughput boundaries, see
 [Service capacity measurement](service-capacity.md).
+
+## Compare saved Topic runs
+
+Compare two sets of `summary.json` files offline. Keep the payload, publish
+rate and device placement fixed. Runs may contain different sample counts.
+
+```bash
+python3 bridge_driver/tools/compare_topic_runs.py \
+  --before .runtime/before/*/summary.json --after .runtime/after/*/summary.json
+```
+
+The report uses the median of the per-run `bridge/topic` p95 values. A positive
+change in milliseconds means the new runs were slower. Runs with no deliveries
+contribute only to the delivery statistics. Delivery percentage counts each
+published sample once across the entire set, regardless of duplicate arrivals.

@@ -242,3 +242,18 @@ def test_action_spacing_is_outside_the_timed_trial(latency, monkeypatch):
     monkeypatch.setattr(latency.time, 'sleep', events.append)
     measurements.actions('bridge', '/test')
     assert events == [(-1, False), 0.05, (0, False), 0.05, (-1, True), 0.05, (0, True), 0.05]
+
+
+def test_compare_topic_runs_with_missing_deliveries(tmp_path):
+    compare = module('compare_topic_runs').compare
+    first = tmp_path / 'first.json'
+    second = tmp_path / 'second.json'
+    lost = tmp_path / 'lost.json'
+    first.write_text('{"bridge/topic":{"sent":10,"missing":0,"duplicates":2,"p95_ms":3}}')
+    second.write_text('{"bridge/topic":{"sent":10,"missing":2,"duplicates":0,"p95_ms":5}}')
+    lost.write_text('{"bridge/topic":{"sent":10,"missing":10,"duplicates":0}}')
+    result = compare([first, second], [lost])
+    assert result['before'] == dict(runs=2, sent=20, received=18, delivery_percent=90, median_p95_ms=4)
+    assert result['after']['delivery_percent'] == 0
+    assert result['after']['median_p95_ms'] is None
+    assert result['p95_change_ms'] is None
