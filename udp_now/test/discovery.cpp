@@ -1,4 +1,5 @@
 #include "../../esp_now/common/network_core.hpp"
+#include <cstdlib>
 #include <stdexcept>
 
 using bridge::Bytes;
@@ -73,6 +74,53 @@ struct Radio {
 const std::string topic = R"({"topics":[{"name_hash":"00000001","type_hash":"00000002"}]})";
 const std::string other = R"({"topics":[{"name_hash":"00000003","type_hash":"00000004"}]})";
 const std::string service = R"({"services":[{"name_hash":"00000001","type_hash":"00000002"}]})";
+
+void outgoing_advertisements_preserve_format_and_retry_after_allocation_failure()
+{
+    const Bytes mac{2, 0, 0, 0, 0, 1};
+    std::vector<Bytes> frames;
+    bridge::NetworkCore core(mac,
+        [&](const auto &destination, const auto &wire) {
+            require(destination == bridge::broadcast);
+            frames.push_back(wire);
+            return true;
+        }, [](const auto &) { return true; });
+    Bytes configuration{1, 1, 0, 0};
+    core.usb(command(3, bridge::advertise_property, configuration));
+    core.tick(0);
+    require(frames.size() == 1);
+    auto empty = bridge::parse_radio(frames.back());
+    require(std::string(empty.payload.begin(), empty.payload.end()) ==
+            R"({"topics":[],"services":[],"actions":[]})");
+
+    for (unsigned i = 0; i < 30; ++i) {
+        configuration.push_back(i % 3);
+        bridge::number(configuration, i, 4);
+        bridge::number(configuration, UINT32_MAX, 4);
+    }
+    core.usb(command(3, bridge::advertise_property, configuration));
+    core.tick(1);
+    require(frames.size() == 2);
+    auto first = bridge::parse_descriptors(bridge::parse_radio(frames.back()).payload);
+    require(first.size() == 29 && first.count({1, 28, UINT32_MAX}) == 1);
+    require(first.count({2, 29, UINT32_MAX}) == 0 && frames.back().size() == 1443);
+
+    static unsigned allocations;
+    allocations = 0;
+    cJSON_Hooks hooks{[](std::size_t size) -> void * {
+        return ++allocations == 18 ? nullptr : std::malloc(size);
+    }, std::free};
+    cJSON_InitHooks(&hooks);
+    core.tick(1001);
+    cJSON_InitHooks(nullptr);
+    require(frames.size() == 2);
+
+    core.tick(2001);
+    require(frames.size() == 3);
+    auto second = bridge::parse_descriptors(bridge::parse_radio(frames.back()).payload);
+    require(second.size() == 29 && second.count({2, 29, UINT32_MAX}) == 1);
+    require(second.count({1, 28, UINT32_MAX}) == 0 && frames.back().size() == 1443);
+}
 
 void discovery_bootstraps_without_linux_peer_edits()
 {
@@ -223,6 +271,7 @@ void route_purge_preserves_usb_encoding_and_relearns_fresh_context()
 
 int main()
 {
+    outgoing_advertisements_preserve_format_and_retry_after_allocation_failure();
     discovery_bootstraps_without_linux_peer_edits();
     fragmented_advertisements_merge_with_independent_leases();
     invalid_advertisements_cannot_register_or_refresh_peers();
