@@ -4,13 +4,13 @@
 #include "bridge_events.hpp"
 #include "driver/gpio.h"
 #include "esp_event.h"
-#include "esp_netif.h"
 #include "esp_now.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -19,7 +19,7 @@ class RadioAdapter {
 public:
     void initialize()
     {
-        input_ = xQueueCreate(16, sizeof(Packet));
+        input_ = xQueueCreate(rx_queue_capacity, sizeof(uint8_t));
         completion_ = xQueueCreate(1, sizeof(bool));
         ESP_ERROR_CHECK(input_ && completion_ ? ESP_OK : ESP_ERR_NO_MEM);
         antenna();
@@ -29,7 +29,6 @@ public:
             result = nvs_flash_init();
         }
         ESP_ERROR_CHECK(result);
-        ESP_ERROR_CHECK(esp_netif_init());
         ESP_ERROR_CHECK(esp_event_loop_create_default());
         wifi_init_config_t config = WIFI_INIT_CONFIG_DEFAULT();
         ESP_ERROR_CHECK(esp_wifi_init(&config));
@@ -93,10 +92,13 @@ public:
         // A late callback after a timeout must never complete a newer operation.
         if (lost_completion_.exchange(false)) abort();
         if (active_ && esp_timer_get_time() - sent_at_ >= 1000000) abort();
-        Packet packet;
-        for (unsigned i = 0; i < bridge::radio_receive_batch && xQueueReceive(input_, &packet, 0) == pdTRUE; ++i)
+        uint8_t slot;
+        for (unsigned i = 0; i < bridge::radio_receive_batch && xQueueReceive(input_, &slot, 0) == pdTRUE; ++i) {
+            const auto &packet = rx_packets_[slot];
             core.receive(bridge::Bytes(packet.mac, packet.mac + 6),
                          bridge::ByteView(packet.data, packet.size), packet.rssi);
+            release_rx_slot(slot);
+        }
         core.receive_drops(drops_.exchange(0));
     }
     bool has_events() const
@@ -124,6 +126,9 @@ private:
             config.phymode = WIFI_PHY_MODE_11B;
         return esp_now_set_peer_rate_config(mac.data(), &config) == ESP_OK;
     }
+    static constexpr unsigned rx_queue_capacity = 16;
+    static constexpr unsigned rx_slot_count = rx_queue_capacity + 1;
+    static_assert(rx_slot_count < 32);
     struct Packet { uint8_t mac[6]; uint16_t size; int8_t rssi; uint8_t data[bridge::radio_frame_limit]; };
     static void antenna()
     {
@@ -137,14 +142,29 @@ private:
     static void received(const esp_now_recv_info_t *info, const uint8_t *data, int size)
     {
         status_led_toggle();
-        if (size < 0 || size > int(bridge::radio_frame_limit)) { ++drops_; bridge_wake(); return; }
-        Packet packet;
+        if (size < 0 || size > int(bridge::radio_frame_limit) || !enqueue_received(info, data, size))
+            ++drops_;
+        bridge_wake();
+    }
+    static bool enqueue_received(const esp_now_recv_info_t *info, const uint8_t *data, uint16_t size)
+    {
+        const auto free_slots = free_rx_slots_.load(std::memory_order_relaxed);
+        if (!free_slots) return false;
+        const auto slot = uint8_t(__builtin_ctz(free_slots));
+        // Only the Wi-Fi task claims slots. The application task returns them.
+        free_rx_slots_.fetch_and(~(uint32_t{1} << slot), std::memory_order_acquire);
+        auto &packet = rx_packets_[slot];
         std::memcpy(packet.mac, info->src_addr, 6);
         std::memcpy(packet.data, data, size);
         packet.size = size;
         packet.rssi = info->rx_ctrl->rssi;
-        if (xQueueSend(input_, &packet, 0) != pdTRUE) ++drops_;
-        bridge_wake();
+        if (xQueueSend(input_, &slot, 0) == pdTRUE) return true;
+        release_rx_slot(slot);
+        return false;
+    }
+    static void release_rx_slot(uint8_t slot)
+    {
+        free_rx_slots_.fetch_or(uint32_t{1} << slot, std::memory_order_release);
     }
     static void sent(const uint8_t *, esp_now_send_status_t status)
     {
@@ -154,6 +174,8 @@ private:
         bridge_wake();
     }
     inline static QueueHandle_t input_ = nullptr, completion_ = nullptr;
+    inline static std::array<Packet, rx_slot_count> rx_packets_{};
+    inline static std::atomic<uint32_t> free_rx_slots_{(uint32_t{1} << rx_slot_count) - 1};
     inline static std::atomic<uint32_t> drops_{0};
     inline static std::atomic<bool> lost_completion_{false};
     bool active_ = false;

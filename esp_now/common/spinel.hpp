@@ -1,5 +1,8 @@
 #pragma once
 
+#ifdef ESP_PLATFORM
+#include "esp_rom_crc.h"
+#endif
 #include <cstdint>
 #include <stdexcept>
 #include <string_view>
@@ -77,12 +80,18 @@ inline uint32_t unpack(Reader &reader)
 
 inline uint16_t fcs(ByteView data, uint16_t value = 0xffff)
 {
+#ifdef ESP_PLATFORM
+    if (data.empty()) return value;
+    // ROM complements both the initial state and the returned state.
+    return uint16_t(~esp_rom_crc16_le(uint16_t(~value), data.data(), data.size()));
+#else
     for (auto byte : data) {
         value ^= byte;
         for (int i = 0; i < 8; ++i)
             value = (value >> 1) ^ ((value & 1) ? 0x8408 : 0);
     }
     return value;
+#endif
 }
 
 inline uint16_t fcs(const Bytes &data)
@@ -156,6 +165,10 @@ private:
 
 inline uint16_t crc(ByteView data)
 {
+#ifdef ESP_PLATFORM
+    if (data.empty()) return 0xffff;
+    return uint16_t(~esp_rom_crc16_be(0, data.data(), data.size()));
+#else
     uint16_t value = 0xffff;
     for (auto byte : data) {
         value ^= uint16_t(byte) << 8;
@@ -163,6 +176,7 @@ inline uint16_t crc(ByteView data)
             value = (value << 1) ^ ((value & 0x8000) ? 0x1021 : 0);
     }
     return value;
+#endif
 }
 inline uint16_t crc(const Bytes &data)
 {
