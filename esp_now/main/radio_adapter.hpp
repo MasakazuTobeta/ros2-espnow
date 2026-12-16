@@ -20,7 +20,7 @@ public:
     void initialize()
     {
         input_ = xQueueCreate(rx_queue_capacity, sizeof(uint8_t));
-        completion_ = xQueueCreate(1, sizeof(bool));
+        completion_ = xQueueCreate(1, sizeof(Completion));
         ESP_ERROR_CHECK(input_ && completion_ ? ESP_OK : ESP_ERR_NO_MEM);
         antenna();
         auto result = nvs_flash_init();
@@ -84,10 +84,10 @@ public:
     }
     void poll(bridge::NetworkCore &core)
     {
-        bool success;
-        if (xQueueReceive(completion_, &success, 0) == pdTRUE) {
+        Completion completion;
+        if (xQueueReceive(completion_, &completion, 0) == pdTRUE) {
             active_ = false;
-            core.radio_complete(success);
+            core.radio_complete(completion.success, completion.at_ms);
         }
         // A late callback after a timeout must never complete a newer operation.
         if (lost_completion_.exchange(false)) abort();
@@ -166,11 +166,12 @@ private:
     {
         free_rx_slots_.fetch_or(uint32_t{1} << slot, std::memory_order_release);
     }
+    struct Completion { uint64_t at_ms; bool success; };
     static void sent(const uint8_t *, esp_now_send_status_t status)
     {
         status_led_toggle();
-        bool success = status == ESP_NOW_SEND_SUCCESS;
-        if (xQueueSend(completion_, &success, 0) != pdTRUE) lost_completion_.store(true);
+        const Completion completion{uint64_t(esp_timer_get_time() / 1000), status == ESP_NOW_SEND_SUCCESS};
+        if (xQueueSend(completion_, &completion, 0) != pdTRUE) lost_completion_.store(true);
         bridge_wake();
     }
     inline static QueueHandle_t input_ = nullptr, completion_ = nullptr;

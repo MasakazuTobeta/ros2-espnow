@@ -33,10 +33,19 @@ public:
     std::function<bool(uint32_t, const std::set<Bytes> &)> set_rate =
         [](uint32_t, const std::set<Bytes> &) { return true; };
     std::function<unsigned(bool, ByteView, Bytes &)> transport_peers;
-    void radio_complete(bool success)
+    void radio_complete(bool success) { radio_complete(success, now_); }
+    void radio_complete(bool success, uint64_t completed_at)
     {
         if (!radio_inflight_) return;
         radio_inflight_ = false;
+        if (radio_topic_key_) {
+            auto it = topic_pending_.find(*radio_topic_key_);
+            if (it != topic_pending_.end() && it->second.wire == radio_wire_) {
+                auto &topic = it->second;
+                topic.due = std::min(completed_at + topic.timing.interval, topic.timing.expires);
+            }
+            radio_topic_key_.reset();
+        }
         radio_wire_.reset();
         finish_radio(radio_header_, success);
         auto batch = radio_fanout_;
@@ -619,20 +628,19 @@ private:
         if (group == queue_count) return;
         auto entry = std::move(transmissions_[group].front());
         transmissions_[group].pop_front();
-        if (entry.final_topic_retry && !valid_final_retry(entry)) { ++tx_drops_; return; }
+        if (entry.final_topic_retry) {
+            if (!valid_final_retry(entry)) { ++tx_drops_; return; }
+            entry.topic_key.reset();  // Cancellation ends at transport handoff.
+        }
         if (!begin_topic_attempt(entry.topic_key)) { finish_fanout(entry.fanout, 1); return; }
-        radio_inflight_ = async_radio_;
+        radio_inflight_ = true;
         radio_header_ = entry.header;
         radio_destination_ = entry.mac;
         radio_fanout_ = entry.fanout;
-        bool success = radio_(entry.mac, *entry.wire);
-        if (async_radio_ && success) radio_wire_ = std::move(entry.wire);
-        else {
-            radio_inflight_ = false;
-            radio_fanout_ = nullptr;
-            finish_radio(entry.header, success);
-            finish_fanout(entry.fanout, success ? 0 : 1);
-        }
+        radio_topic_key_ = entry.topic_key;
+        radio_wire_ = std::move(entry.wire);
+        const bool success = radio_(entry.mac, *radio_wire_);
+        if (!async_radio_ || !success) radio_complete(success);
     }
     bool valid_final_retry(const Transmission &entry) const
     {
@@ -744,7 +752,7 @@ private:
             if (sample.stream != stream || !sample.attempts) { ++it; continue; }
             const auto expires = std::min(now_ + queue_timeout_ms, sample.timing.expires);
             if (eligible_final_retry(it->first.mac, sample, expires, destinations))
-                final.push_back({it->first.address(), sample.wire, 0, expires, nullptr, {}, true});
+                final.push_back({it->first.address(), sample.wire, 0, expires, nullptr, it->first, true});
             it = topic_pending_.erase(it);
         }
         if (topic_pending_.size() != previous) remove_stale_topic_retries();
@@ -761,7 +769,8 @@ private:
     {
         auto &queue = transmissions_[streams];
         queue.erase(std::remove_if(queue.begin(), queue.end(), [&](const Transmission &entry) {
-            return !entry.fanout && entry.topic_key && !topic_pending_.count(*entry.topic_key);
+            return !entry.fanout && !entry.final_topic_retry && entry.topic_key &&
+                   !topic_pending_.count(*entry.topic_key);
         }), queue.end());
     }
     void routed_exchange(uint8_t header, uint32_t handle, const Destinations &destinations,
@@ -853,16 +862,28 @@ private:
         message.insert(message.end(), body.begin(), body.end());
         return serial_(message);
     }
+    void acknowledge_topic(const AckKey &key)
+    {
+        auto it = topic_pending_.find(key);
+        if (it != topic_pending_.end() && it->second.attempts) {
+            const bool queued = it->second.queued;
+            topic_pending_.erase(it);
+            if (!queued) return;
+        }
+        // A superseded sample keeps its key only in the transmit queue.
+        auto &queue = transmissions_[streams];
+        auto retry = std::find_if(queue.begin(), queue.end(), [&](const Transmission &entry) {
+            return !entry.fanout && entry.topic_key && entry.topic_key->mac == key.mac &&
+                   entry.topic_key->id == key.id;
+        });
+        if (retry != queue.end()) queue.erase(retry);
+    }
     void acknowledge(const Bytes &source, const RadioFrame &frame)
     {
         if (frame.payload.size() != 8) return;
         AckKey key(fixed_mac(source), frame.payload, frame.function == response_ack);
-        if (frame.function == topic_ack) {
-            auto it = topic_pending_.find(key);
-            if (it != topic_pending_.end() && it->second.attempts) topic_pending_.erase(it);
-            return;
-        }
-        pending_.erase(key);
+        if (frame.function == topic_ack) acknowledge_topic(key);
+        else pending_.erase(key);
     }
     bool fresh_topic(ByteView id, const Destinations &destinations) const
     {
@@ -909,15 +930,17 @@ private:
         }
         ++topic.attempts;
         topic.queued = false;
-        topic.due = std::min(now_ + topic.timing.interval, topic.timing.expires);
+        topic.due = topic.timing.expires;  // Only lifespan runs during transmission.
         return true;
     }
     void retry_topics()
     {
+        bool expired_retry = false;
         for (auto it = topic_pending_.begin(); it != topic_pending_.end();) {
             auto &entry = it->second;
             if (entry.due > now_) { ++it; continue; }
             if (entry.queued || entry.attempts >= topic_attempt_limit || now_ >= entry.timing.expires) {
+                expired_retry |= entry.queued;
                 ++tx_drops_;
                 it = topic_pending_.erase(it);
             } else if (!send(it->first.address(), entry.wire, 0, it->first)) {
@@ -928,6 +951,7 @@ private:
                 ++it;
             }
         }
+        if (expired_retry) remove_stale_topic_retries();
     }
     void reliable_receive(const Bytes &source, ByteView wire, const RadioFrame &frame)
     {
@@ -1036,6 +1060,7 @@ private:
     Bytes radio_destination_;
     bool async_radio_ = false, radio_inflight_ = false;
     Wire radio_wire_;
+    std::optional<AckKey> radio_topic_key_;
     uint8_t radio_header_ = 0;
     std::optional<Fanout> fanout_;
     Fanout *radio_fanout_ = nullptr;
