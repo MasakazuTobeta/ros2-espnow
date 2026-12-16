@@ -140,6 +140,33 @@ void discovery_bootstraps_without_linux_peer_edits()
     require(radio.serial == std::vector<Bytes>{{0x81,6,0,0}});
 }
 
+void endpoint_lookup_preserves_mac_order_and_independent_expiry()
+{
+    bridge::Discovery routes;
+    const bridge::Mac first{2,0,0,0,0,1}, second{2,0,0,0,0,2};
+    const bridge::Endpoint key{0,1,2};
+    routes.merge(second, {key}, 60);
+    routes.merge(first, {{0,1,1}, key, {0,1,3}, {1,1,2}}, 50);
+    routes.merge(first, {{0,1,3}}, 70);
+    require(routes.destinations(key, 49) == bridge::Destinations{first, second});
+    require(routes.destinations(key, 50) == bridge::Destinations{second});
+    require(routes.destinations(key, 60).empty());
+    require(routes.destinations({0,1,3}, 60) == bridge::Destinations{first});
+    require(routes.destinations({0,1,0}, 0).empty());
+    require(routes.destinations({2,1,2}, 0).empty());
+    require(routes.deadline() == 50);
+    routes.expire(50);
+    require(routes.deadline() == 60);
+    routes.merge(second, {key}, 80);
+    require(routes.deadline() == 70);
+    routes.forget(Bytes(first.begin(), first.end()));
+    require(routes.deadline() == 80);
+    routes.merge(second, {key}, 75);
+    require(routes.deadline() == 75);
+    routes.expire(75);
+    require(routes.deadline() == UINT64_MAX);
+}
+
 void fragmented_advertisements_merge_with_independent_leases()
 {
     Radio radio;
@@ -273,6 +300,7 @@ int main()
 {
     outgoing_advertisements_preserve_format_and_retry_after_allocation_failure();
     discovery_bootstraps_without_linux_peer_edits();
+    endpoint_lookup_preserves_mac_order_and_independent_expiry();
     fragmented_advertisements_merge_with_independent_leases();
     invalid_advertisements_cannot_register_or_refresh_peers();
     peer_capacity_is_enforced_before_forwarding_discovery();

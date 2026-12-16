@@ -152,9 +152,12 @@ inline bool topic_data_code(uint16_t code)
 {
     return code == topic_code || code == acknowledged_topic_code;
 }
-inline Bytes exchange_key(const Bytes &mac, ByteView id, bool response)
+template<class Address>
+inline Bytes exchange_key(const Address &mac, ByteView id, bool response)
 {
-    Bytes key = mac;
+    Bytes key;
+    key.reserve(mac.size() + id.size() + 1);
+    key.insert(key.end(), mac.begin(), mac.end());
     key.insert(key.end(), id.begin(), id.end());
     key.push_back(response);
     return key;

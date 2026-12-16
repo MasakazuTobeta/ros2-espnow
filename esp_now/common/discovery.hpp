@@ -5,6 +5,7 @@
 #else
 #include <nlohmann/json.hpp>
 #endif
+#include <array>
 #include <map>
 #include <memory>
 #include <set>
@@ -113,44 +114,83 @@ inline std::set<Endpoint> parse_descriptors(ByteView bytes)
     return result;
 }
 
+using Mac = std::array<uint8_t, 6>;
+using Destinations = std::vector<Mac>;
+
+inline Mac fixed_mac(const Bytes &bytes)
+{
+    Mac mac;
+    if (bytes.size() != mac.size()) throw std::out_of_range("MAC length");
+    std::copy(bytes.begin(), bytes.end(), mac.begin());
+    return mac;
+}
+
 class Discovery {
 public:
     static constexpr std::size_t capacity = 256;
-    using Key = std::pair<Endpoint, Bytes>;
-    bool fits(const Bytes &mac, const std::set<Endpoint> &descriptors) const
+    // Keep the kind and MAC adjacent so the key fits in 16 bytes on ESP32.
+    struct Key {
+        uint32_t name, type;
+        uint8_t kind;
+        Mac mac;
+        Key(const Endpoint &key, const Mac &address)
+            : name(key.name), type(key.type), kind(key.kind), mac(address) {}
+        Endpoint endpoint() const { return {kind, name, type}; }
+        bool operator<(const Key &other) const
+        {
+            return std::tie(kind, name, type, mac) <
+                   std::tie(other.kind, other.name, other.type, other.mac);
+        }
+    };
+    bool fits(const Mac &mac, const std::set<Endpoint> &descriptors) const
     {
         std::size_t additions = 0;
         for (const auto &entry : descriptors) additions += !routes_.count({entry, mac});
         return routes_.size() + additions <= capacity;
     }
-    void merge(const Bytes &mac, const std::set<Endpoint> &descriptors, uint64_t expires)
+    void merge(const Mac &mac, const std::set<Endpoint> &descriptors, uint64_t expires)
     {
-        for (const auto &entry : descriptors) routes_[{entry, mac}] = expires;
+        bool renewed_earliest = false;
+        for (const auto &entry : descriptors) {
+            auto &lease = routes_[{entry, mac}];
+            if (lease == deadline_ && expires > lease) renewed_earliest = true;
+            lease = expires;
+            deadline_ = std::min(deadline_, expires);
+        }
+        if (renewed_earliest) refresh_deadline();
     }
-    std::set<Bytes> destinations(const Endpoint &key, uint64_t now) const
+    template<class Visitor>
+    void visit(const Endpoint &key, uint64_t now, Visitor visitor) const
     {
-        std::set<Bytes> result;
-        for (const auto &[entry, expires] : routes_)
-            if (entry.first == key && expires > now) result.insert(entry.second);
+        auto it = routes_.lower_bound({key, Mac{}});
+        for (; it != routes_.end() && it->first.endpoint() == key; ++it)
+            if (it->second > now) visitor(it->first.mac, it->second);
+    }
+    Destinations destinations(const Endpoint &key, uint64_t now) const
+    {
+        Destinations result;
+        visit(key, now, [&](const Mac &mac, uint64_t) { result.push_back(mac); });
         return result;
     }
     void expire(uint64_t now)
     {
+        if (now < deadline_) return;
         erase_entries(routes_, [now](const auto &entry) { return entry.second <= now; });
+        refresh_deadline();
     }
     void forget(const Bytes &mac)
     {
-        erase_entries(routes_, [&mac](const auto &entry) { return entry.first.second == mac; });
+        erase_entries(routes_, [mac = fixed_mac(mac)](const auto &entry) { return entry.first.mac == mac; });
+        refresh_deadline();
     }
-    void clear() { routes_.clear(); }
-    uint64_t deadline() const
-    {
-        uint64_t due = UINT64_MAX;
-        for (const auto &entry : routes_) due = std::min(due, entry.second);
-        return due;
-    }
-    const std::map<Key, uint64_t> &entries() const { return routes_; }
+    uint64_t deadline() const { return deadline_; }
 private:
+    void refresh_deadline()
+    {
+        deadline_ = UINT64_MAX;
+        for (const auto &entry : routes_) deadline_ = std::min(deadline_, entry.second);
+    }
+    uint64_t deadline_ = UINT64_MAX;
     std::map<Key, uint64_t> routes_;
 };
 }

@@ -12,7 +12,13 @@ the descriptor list is empty. A broadcast confirms radio presence only.
 
 The core owns peer registration and up to 256 endpoint/MAC leases. It rejects
 an advertisement as a unit if registration fails or the leases would exceed
-capacity. Repeated SDK peer removal failures trigger firmware recovery.
+capacity. Each lease is keyed by endpoint and six-byte MAC. Sends and route
+queries seek to the endpoint in the ordered table and visit only its live
+destinations in MAC order. The core skips expiry scans until the earliest
+lease is due. Test independent expiry and adjacent keys with
+`pytest -k transport`.
+
+Repeated SDK peer removal failures trigger firmware recovery.
 
 | Operation | Destination selected by the core |
 | --- | --- |
