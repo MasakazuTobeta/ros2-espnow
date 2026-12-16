@@ -245,8 +245,9 @@ private:
     bool learn_advertisement(const Bytes &mac, ByteView payload)
     {
         auto descriptors = parse_descriptors(payload);
-        if (!discovery_.fits(mac, descriptors) || !learn_peer(mac)) { ++rx_drops_; return false; }
-        discovery_.merge(mac, descriptors, now_ + lease_ms_);
+        const auto address = fixed_mac(mac);
+        if (!discovery_.fits(address, descriptors) || !learn_peer(mac)) { ++rx_drops_; return false; }
+        discovery_.merge(address, descriptors, now_ + lease_ms_);
         return true;
     }
     bool peer_busy(const Bytes &mac) const
@@ -314,13 +315,12 @@ private:
                           uint32_t(reader.number(4, true))};
         if (reader.remaining() || endpoint.kind > 2) { status(header, 3); return; }
         Bytes value{0};
-        for (const auto &[key, expires] : discovery_.entries()) {
-            if (!(key.first == endpoint) || expires <= now_) continue;
+        discovery_.visit(endpoint, now_, [&](const Mac &mac, uint64_t expires) {
             ++value[0];
-            value.insert(value.end(), key.second.begin(), key.second.end());
-            number(value, learned_.at(key.second).handle, 4);
+            value.insert(value.end(), mac.begin(), mac.end());
+            number(value, learned_.at(Bytes(mac.begin(), mac.end())).handle, 4);
             number(value, expires - now_, 4);
-        }
+        });
         reply(header, 6, routes_property, value);
     }
     void reply(uint8_t header, uint32_t command, uint32_t property, const Bytes &value)
@@ -635,13 +635,13 @@ private:
         }
         return {kind, uint32_t(reader.number(4, true)), uint32_t(reader.number(4, true))};
     }
-    std::set<Bytes> routed_destinations(uint32_t handle, const RadioFrame &frame)
+    Destinations routed_destinations(uint32_t handle, const RadioFrame &frame)
     {
         if (!handle) return discovery_.destinations(routed_endpoint(frame), now_);
         if (topic_data_code(frame.function) || initial_request(frame.function))
             throw std::out_of_range("A new exchange must use discovery");
         for (const auto &[mac, peer] : learned_)
-            if (peer.handle == handle) return {mac};
+            if (peer.handle == handle) return {fixed_mac(mac)};
         return {};
     }
     void transmit_routed(uint8_t header, ByteView value)
@@ -678,7 +678,7 @@ private:
         return {interval, now_ + remaining};
     }
     void queue_topic(uint8_t header, ByteView wire, const RadioFrame &frame,
-                     const std::set<Bytes> &destinations,
+                     const Destinations &destinations,
                      TopicTiming timing = {default_topic_retry_ms, UINT64_MAX})
     {
         const auto id = acknowledged_sample(frame.function) ? frame.payload.substr(0, 8) : ByteView{};
@@ -689,17 +689,18 @@ private:
         if (destinations.empty()) { status(header, 0); return; }
         auto owned_wire = std::make_shared<const Bytes>(wire.begin(), wire.end());
         fanout_.emplace(Fanout{header, destinations.size()});
-        for (const auto &mac : destinations) {
+        for (const auto &address : destinations) {
+            Bytes mac(address.begin(), address.end());
             Bytes key;
             if (!id.empty()) {
                 key = exchange_key(mac, id, false);
                 topic_pending_.emplace(key, TopicPending{mac, owned_wire, timing, stream});
             }
             auto expires = std::min(now_ + queue_timeout_ms, timing.expires);
-            transmissions_[streams].push_back({mac, owned_wire, 0, expires, &*fanout_, std::move(key)});
+            transmissions_[streams].push_back({std::move(mac), owned_wire, 0, expires, &*fanout_, std::move(key)});
         }
     }
-    unsigned prepare_topic(const Stream &stream, ByteView id, const std::set<Bytes> &destinations)
+    unsigned prepare_topic(const Stream &stream, ByteView id, const Destinations &destinations)
     {
         if (!id.empty() && !fresh_topic(id, destinations)) return 3;
         if (fanout_ && !destinations.empty()) {
@@ -718,7 +719,7 @@ private:
         for (std::size_t i = 0; i < slots; ++i) transmissions_[streams].push_back(std::move(final[i]));
         return 0;
     }
-    std::vector<Transmission> take_final_topic_retries(const Stream &stream, const std::set<Bytes> &destinations)
+    std::vector<Transmission> take_final_topic_retries(const Stream &stream, const Destinations &destinations)
     {
         std::vector<Transmission> final;
         const auto previous = topic_pending_.size();
@@ -734,10 +735,10 @@ private:
         return final;
     }
     bool eligible_final_retry(const TopicPending &sample, uint64_t expires,
-                              const std::set<Bytes> &destinations) const
+                              const Destinations &destinations) const
     {
         return sample.attempts < topic_attempt_limit && now_ < expires &&
-               destinations.count(sample.mac) &&
+               std::binary_search(destinations.begin(), destinations.end(), fixed_mac(sample.mac)) &&
                !(radio_wire_ == sample.wire && radio_destination_ == sample.mac);
     }
     void remove_stale_topic_retries()
@@ -747,7 +748,7 @@ private:
             return !entry.fanout && !entry.topic_key.empty() && !topic_pending_.count(entry.topic_key);
         }), queue.end());
     }
-    void routed_exchange(uint8_t header, uint32_t handle, const std::set<Bytes> &destinations,
+    void routed_exchange(uint8_t header, uint32_t handle, const Destinations &destinations,
                          ByteView wire, const RadioFrame &frame)
     {
         if (destinations.size() != 1) { status(header, destinations.empty() ? 13 : 12); return; }
@@ -756,7 +757,8 @@ private:
             status(header, 12);
             return;
         }
-        const auto &mac = *destinations.begin();
+        const auto &address = destinations.front();
+        const Bytes mac(address.begin(), address.end());
         if (!handle && !selected(mac, frame)) { status(header, 12); return; }
         submit(header, mac, wire, frame);
     }
@@ -781,7 +783,7 @@ private:
         if (mac != broadcast && !peers_.count(mac)) { status(header, 13); return; }
         if (acknowledged_sample(frame.function)) {
             if (mac == broadcast || frame.payload.size() < 16) { status(header, 3); return; }
-            queue_topic(header, wire, frame, {mac});
+            queue_topic(header, wire, frame, {fixed_mac(mac)});
             return;
         }
         submit(header, mac, wire, frame);
@@ -846,9 +848,9 @@ private:
         }
         pending_.erase(exchange_key(source, frame.payload, frame.function == response_ack));
     }
-    bool fresh_topic(ByteView id, const std::set<Bytes> &destinations) const
+    bool fresh_topic(ByteView id, const Destinations &destinations) const
     {
-        return std::none_of(destinations.begin(), destinations.end(), [&](const Bytes &mac) {
+        return std::none_of(destinations.begin(), destinations.end(), [&](const Mac &mac) {
             return topic_pending_.count(exchange_key(mac, id, false));
         });
     }

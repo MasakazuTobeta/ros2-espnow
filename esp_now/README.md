@@ -18,8 +18,12 @@ through its onboard USB-UART bridge. CI builds C3, S3 and C6 with ESP-IDF 5.4.
 | Add `sdkconfig.esp_now` | Enable native ESP-NOW radio with explicit profiles. |
 
 The native ESP-NOW profile uses station mode without joining an access point.
+ESP-NOW exchanges link-layer frames, so the firmware skips TCP/IP stack initialization.
 It disables SoftAP, Enterprise Wi-Fi, WPA3-SAE, and OWE to reduce flash usage.
 Use a fresh local sdkconfig to apply the profile defaults.
+
+The firmware uses ESP-IDF ROM routines for the radio CRC and Spinel FCS.
+UDP-NOW and the driver compute the same checksums in software.
 
 Keep local builds under `.runtime/` and verify the connected device before
 flashing. See [TEST.md](../TEST.md#esp32-firmware) for build instructions and

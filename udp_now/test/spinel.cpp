@@ -466,6 +466,10 @@ int main()
     rejected_request_is_never_retried();
     bridge::Bytes check{'1','2','3','4','5','6','7','8','9'};
     require(bridge::crc(check) == 0x29b1);
+    require(bridge::fcs(check) == 0x6f91);
+    const auto view = bridge::bytes_view(check);
+    for (std::size_t split = 0; split <= view.size(); ++split)
+        require(bridge::fcs(view.substr(split), bridge::fcs(view.substr(0, split))) == 0x6f91);
     for (std::size_t size : {std::size_t(0), std::size_t(256), std::size_t(2000)}) {
         bridge::Bytes payload(size);
         for (std::size_t i = 0; i < size; ++i) payload[i] = i % 256;

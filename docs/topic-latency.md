@@ -198,6 +198,9 @@ and ESP-NOW callbacks instead of sleeping after every iteration. Each iteration
 reads at most 4 KiB in 1,024-byte chunks and handles at most eight radio receives
 before checking timers. Pending input triggers another iteration immediately.
 Only the application task mutates protocol state; callbacks enqueue and wake it.
+Native radio reception copies each frame into a reusable buffer and queues its
+index. The application returns the buffer after processing the frame. The queue
+holds up to 16 waiting frames with one extra buffer for a frame in processing.
 The next advertisement, reliable-transfer retry, duplicate expiry, radio watchdog
 or 500 ms LED heartbeat determines the wait deadline. Refresh the protocol clock
 before accepting input so idle time cannot shorten a new request's lifetime.
