@@ -228,14 +228,11 @@ A finite Topic `qos.lifespan_ms` sets the retry interval to the smaller of
 minimum. The retry count is still two. The sender suppresses initial sends
 and retries once the remaining lifetime is exhausted.
 
-A newer sample with the same Topic name and type hashes ends ACK tracking for
-the prior sample. For a still-subscribed destination that has not ACKed, send
-the prior sample once before the new sample when its lifetime and retry budget
-allow. Reuse a queued retry and count a retry already handed to the radio as
-the final attempt. A matching Topic ACK processed before the transport
-takes the queued final retry cancels it for that destination only. Once
-submitted, the final attempt has no ACK timer. Reserve room for the new
-sample before adding any final retries.
+A newer sample with the same Topic name and type hashes cancels pending
+ACK timers and queued retries for the previous sample on all destinations.
+A send already handed to the transport can finish without scheduling another
+retry. Feedback also matches the Goal UUID. Both transports use
+[policy B](topic-retries.md).
 
 Before publishing, verify the scope, function, sender MAC, length and CRC, and
 match both hashes to a local `rx` entry. Use sequence-focused tests to verify
@@ -299,9 +296,16 @@ Encode the request ID as a 32-bit session ID followed by a 32-bit sequence numbe
 
 To verify restart handling, retain the peer's duplicate records and reuse a sequence number under a new session ID. The peer must accept the new call exactly once. Inject a delayed ACK and response for the old ID and verify that the new call still waits for its own ACK and response. Exercise the same case at sequence rollover with an earlier call still pending.
 
-Each transmitting ESP32 retries a request or response with the original ID
-every 100 ms, for up to four attempts including the initial send. A matching
-radio ACK stops retries. After validating the frame, the receiving ESP32 checks for a live duplicate record keyed by source MAC, request ID and request/response kind. On a match, repeat the ACK without queuing another copy, even under load.
+Service and Action requests and responses use the original ID for up to
+four attempts. Reject a second pending submission with the same destination,
+ID and direction as busy. Start each 100 ms ACK interval at transport completion.
+Accept a matching ACK during transmission or while the single retry is
+queued. Cancel that retry before dispatch. Stop retrying if the queue is
+full, the retry waits 100 ms, or two seconds have elapsed since the first
+attempt. Test delayed completion, queue contention and late ACKs in both
+directions.
+
+After validating the frame, the receiving ESP32 checks for a live duplicate record keyed by source MAC, request ID and request/response kind. On a match, repeat the ACK without queuing another copy, even under load.
 
 The shared ESP-NOW and UDP-NOW receiver groups IDs into aligned blocks of
 64 consecutive sequence numbers per source MAC, session and request/response
@@ -316,7 +320,7 @@ Verify mixed Goal, Cancel and GetResult traffic across block boundaries,
 out-of-order arrivals, independent sessions, backpressure and block expiry.
 
 On retry exhaustion the ESP32 emits a timeout notification over USB. The
-driver diagnostic for that notification remains pending. The ROS exchange
+driver logs the missing radio ACK. The ROS exchange
 follows its regular completion and expiry rules. Test by dropping all request ACKs while allowing the server response through before expiry. The caller must receive that response once.
 
 Pin each pending call to its selected server. Release bridge state on response, expiry of that server's specific Service advertisement, or a finite per-call deadline, whichever occurs first. Autonomous advertisements can continue while the remote Linux server is frozen. Use monotonic timers and bounded pending tables on both sides. Expire pending ROS client records and ignore late responses. A timeout leaves the remote execution outcome unknown. Emit a diagnostic and omit the ROS response on timeout. The originating application's own timeout governs its wait.

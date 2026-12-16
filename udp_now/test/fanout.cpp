@@ -2,7 +2,7 @@
 #include <stdexcept>
 
 using bridge::Bytes;
-void require(bool value) { if (!value) throw std::runtime_error("Topic fanout regression"); }
+void require(bool value) { if (!value) throw std::runtime_error("Radio transmission regression"); }
 
 Bytes command(unsigned operation, unsigned property, const Bytes &value = {})
 {
@@ -300,7 +300,7 @@ Bytes topic_sample(const Bytes &source, uint8_t id, uint8_t hashes = 125)
     return bridge::radio_frame(0, bridge::acknowledged_topic_code, source, payload);
 }
 
-void queued_retries_send_once_before_the_new_sample()
+void new_sample_cancels_queued_retries_for_all_destinations()
 {
     Rig rig;
     rig.core.usb(rig.batch(topic_sample(rig.local, 1)));
@@ -318,10 +318,10 @@ void queued_retries_send_once_before_the_new_sample()
         rig.core.tick(now);
         rig.core.radio_complete(true);
     }
-    require(rig.topic_ids == Bytes({1, 1, 1, 1, 2, 2}));
+    require(rig.topic_ids == Bytes({1, 1, 2, 2}));
 }
 
-void enqueue_final_retry_only_for_unacknowledged_destination()
+void late_ack_for_replaced_sample_preserves_new_retries()
 {
     Rig rig;
     rig.core.usb(rig.batch(topic_sample(rig.local, 1)));
@@ -330,51 +330,19 @@ void enqueue_final_retry_only_for_unacknowledged_destination()
         rig.core.radio_complete(true);
     }
     rig.core.receive(rig.first, bridge::radio_frame(0, bridge::topic_ack, rig.first, Bytes(8, 1)));
-    rig.replies.clear();
     rig.core.usb(rig.batch(topic_sample(rig.local, 2)));
-    for (auto now : {3, 4, 5}) {
+    for (auto now : {3, 4}) {
         rig.core.tick(now);
         rig.core.radio_complete(true);
     }
-    rig.status(0);
-    require(rig.topic_ids == Bytes({1, 1, 1, 2, 2}));
-    require(rig.sent == std::vector<Bytes>({rig.first, rig.second, rig.second, rig.first, rig.second}));
-    for (auto mac : {rig.first, rig.second})
-        rig.core.receive(mac, bridge::radio_frame(0, bridge::topic_ack, mac, Bytes(8, 2)));
-    rig.core.tick(100);
-    require(rig.topic_ids.size() == 5);
+    rig.core.receive(rig.second, bridge::radio_frame(0, bridge::topic_ack, rig.second, Bytes(8, 1)));
+    rig.core.receive(rig.first, bridge::radio_frame(0, bridge::topic_ack, rig.first, Bytes(8, 2)));
+    rig.core.tick(14);
+    require(rig.topic_ids == Bytes({1, 1, 2, 2, 2}));
+    require(rig.sent.back() == rig.second);
 }
 
-void a_late_ack_cancels_only_the_matching_final_retry()
-{
-    Rig rig;
-    rig.core.usb(rig.batch(topic_sample(rig.local, 1)));
-    for (auto now : {1, 2}) {
-        rig.core.tick(now);
-        rig.core.radio_complete(true);
-    }
-    rig.replies.clear();
-    rig.core.usb(rig.batch(topic_sample(rig.local, 2)));
-    auto ack = [&](const Bytes &mac, uint16_t code, uint8_t id) {
-        rig.core.receive(mac, bridge::radio_frame(0, code, mac, Bytes(8, id)));
-    };
-    ack(rig.second, bridge::request_ack, 1);
-    ack(rig.second, bridge::topic_ack, 3);
-    ack(rig.first, bridge::topic_ack, 1);
-    for (auto now : {3, 4, 5}) {
-        rig.core.tick(now);
-        rig.core.radio_complete(true);
-    }
-    rig.status(0);
-    require(rig.sent == std::vector<Bytes>({rig.first, rig.second, rig.second, rig.first, rig.second}));
-    require(rig.topic_ids == Bytes({1, 1, 1, 2, 2}));
-    ack(rig.first, bridge::topic_ack, 2);
-    ack(rig.second, bridge::topic_ack, 2);
-    rig.core.tick(100);
-    require(rig.sent.size() == 5);
-}
-
-void an_inflight_retry_is_the_final_attempt()
+void inflight_retry_completion_cannot_rearm_a_replaced_sample()
 {
     Rig rig;
     rig.core.usb(command(5, bridge::peers_property, rig.second));
@@ -386,6 +354,8 @@ void an_inflight_retry_is_the_final_attempt()
     rig.core.radio_complete(true);
     rig.core.tick(12);
     rig.core.radio_complete(true);
+    rig.core.receive(rig.first, bridge::radio_frame(0, bridge::topic_ack, rig.first, Bytes(8, 2)));
+    rig.core.tick(22);
     require(rig.topic_ids == Bytes({1, 1, 2}));
 }
 
@@ -446,18 +416,6 @@ Bytes feedback(const Bytes &source, uint8_t id, uint8_t goal)
     payload.insert(payload.end(), 16, goal);
     payload.push_back(42);
     return bridge::radio_frame(0, bridge::acknowledged_feedback_code, source, payload);
-}
-
-void feedback_final_retry_is_cancellable_until_dispatch()
-{
-    Rig rig;
-    rig.core.usb(rig.batch(feedback(rig.local, 1, 7), 1));
-    rig.core.tick(0);
-    rig.core.radio_complete(true);
-    rig.core.usb(rig.batch(feedback(rig.local, 2, 7), 1));
-    rig.core.receive(rig.first, bridge::radio_frame(0, bridge::topic_ack, rig.first, Bytes(8, 1)));
-    rig.core.tick(1);
-    require(rig.topic_ids == Bytes({1, 2}));
 }
 
 void each_attempt_waits_for_completion_before_starting_its_ack_timer()
@@ -579,15 +537,138 @@ void feedback_supersession_and_expiry()
         rig.core.tick(now);
         rig.core.radio_complete(true);
     }
-    require(rig.topic_ids == Bytes({1, 1, 2, 2}));
+    require(rig.topic_ids == Bytes({1, 2, 2}));
+}
+
+struct ExchangeRig : Rig {
+    const Bytes id{0,1,2,3,4,5,6,7};
+    void submit(uint16_t code)
+    {
+        const auto wire = bridge::radio_frame(0, code, local, id);
+        auto value = first;
+        bridge::number(value, wire.size(), 2);
+        value.insert(value.end(), wire.begin(), wire.end());
+        core.usb(command(3, bridge::stream_property, value));
+    }
+    void ack(uint16_t code)
+    { core.receive(first, bridge::radio_frame(0, code, first, id)); }
+};
+
+void initial_exchange_waits_for_dispatch()
+{
+    ExchangeRig rig;
+    rig.submit(bridge::topic_code);
+    rig.core.tick(0);
+    rig.submit(bridge::service_request);
+    rig.ack(bridge::request_ack);  // No attempt has been handed to the radio.
+    rig.submit(bridge::service_request);
+    rig.status(12);
+    rig.core.tick(400);
+    rig.core.radio_complete(true);
+    rig.core.tick(401);
+    rig.core.radio_complete(true);
+    rig.core.tick(500);
+    require(rig.sent.size() == 2);
+    rig.core.tick(501);
+    require(rig.sent.size() == 3);
+}
+
+void exchange_timers_start_on_each_completion()
+{
+    ExchangeRig rig;
+    rig.submit(bridge::service_request);
+    rig.core.tick(0);
+    unsigned attempts = 0;
+    for (unsigned completion : {400u, 700u, 900u, 1100u}) {
+        rig.core.tick(completion - 100);
+        rig.core.tick(completion + 2);
+        rig.core.radio_complete(true, completion);
+        require(rig.core.next_deadline() == completion + 100);
+        rig.core.tick(completion + 99);
+        require(rig.sent.size() == ++attempts);
+        rig.status(0);
+        rig.core.tick(completion + 100);
+    }
+    require(rig.replies.size() == 2 && rig.sent.size() == 4);
+    rig.core.tick(1300);
+    require(rig.replies.size() == 2 && rig.sent.size() == 4);
+}
+
+void matching_ack_cancels_queued_exchange_retries()
+{
+    for (auto code : {bridge::service_request, bridge::service_response,
+                      bridge::send_goal_request, bridge::send_goal_response,
+                      bridge::cancel_goal_request, bridge::cancel_goal_response,
+                      bridge::get_result_request, bridge::get_result_response}) {
+        ExchangeRig rig;
+        rig.submit(code);
+        rig.core.tick(0);
+        rig.core.radio_complete(true);
+        rig.submit(bridge::topic_code);
+        rig.core.tick(1);
+        rig.core.tick(100);
+        rig.ack(bridge::response_code(code) ? bridge::response_ack : bridge::request_ack);
+        rig.core.radio_complete(true);
+        rig.core.tick(101);
+        rig.core.tick(500);
+        require(rig.functions == std::vector<uint16_t>({code, bridge::topic_code}));
+        require(rig.replies.size() == 2);
+    }
+}
+
+void ack_during_exchange_cannot_rearm_retries()
+{
+    ExchangeRig rig;
+    rig.submit(bridge::get_result_response);
+    rig.core.tick(0);
+    rig.core.tick(150);
+    rig.ack(bridge::response_ack);
+    rig.core.radio_complete(true);
+    rig.core.tick(250);
+    require(rig.sent.size() == 1);
+    rig.status(0);
+}
+
+void expired_exchange_retry_is_never_dispatched()
+{
+    ExchangeRig rig;
+    rig.submit(bridge::service_request);
+    rig.core.tick(0);
+    rig.core.radio_complete(true);
+    rig.submit(bridge::topic_code);
+    rig.core.tick(1);
+    rig.core.tick(100);
+    rig.core.tick(200);
+    rig.core.radio_complete(true);
+    rig.core.tick(201);
+    rig.core.tick(500);
+    require(rig.sent.size() == 2 && rig.replies.size() == 3);
+}
+
+void exchange_retries_stop_before_duplicate_retention_ends()
+{
+    ExchangeRig rig;
+    rig.submit(bridge::send_goal_request);
+    rig.core.tick(0);
+    for (unsigned now : {600u, 1300u, 2000u}) {
+        rig.core.tick(now);
+        rig.core.radio_complete(true);
+        rig.core.tick(now + 100);
+    }
+    require(rig.sent.size() == 3 && rig.replies.size() == 2);
 }
 
 int main()
 {
+    initial_exchange_waits_for_dispatch();
+    exchange_timers_start_on_each_completion();
+    matching_ack_cancels_queued_exchange_retries();
+    ack_during_exchange_cannot_rearm_retries();
+    expired_exchange_retry_is_never_dispatched();
+    exchange_retries_stop_before_duplicate_retention_ends();
     each_attempt_waits_for_completion_before_starting_its_ack_timer();
     an_early_ack_cannot_be_rearmed_by_completion();
     a_queued_retry_still_expires_after_one_interval();
-    feedback_final_retry_is_cancellable_until_dispatch();
     feedback_retries_are_per_goal();
     feedback_requires_a_live_goal_route();
     feedback_ack_requires_admission_and_deduplicates_per_goal();
@@ -603,10 +684,9 @@ int main()
     retry_receiver_acks_only_accepted_samples_and_suppresses_duplicates();
     delayed_ack_cancels_a_queued_retry();
     finite_topic_lifetime_stops_retries_at_expiry();
-    queued_retries_send_once_before_the_new_sample();
-    enqueue_final_retry_only_for_unacknowledged_destination();
-    a_late_ack_cancels_only_the_matching_final_retry();
-    an_inflight_retry_is_the_final_attempt();
+    new_sample_cancels_queued_retries_for_all_destinations();
+    late_ack_for_replaced_sample_preserves_new_retries();
+    inflight_retry_completion_cannot_rearm_a_replaced_sample();
     different_topic_preserves_retries();
     topic_window_handles_bursts_delayed_retries_and_new_sessions();
 }
