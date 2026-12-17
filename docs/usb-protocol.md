@@ -46,6 +46,13 @@ Use standard Spinel property commands and value encoding. The IDs below are prov
 | ESPNOW_ROUTES | 2000009 | GET → IS, empty SET | GET request: kind (u8), name hash (u32 BE), type hash (u32 BE). Reply: count (u8), then MAC, issued handle (u32), remaining route lease (u32 ms) per recipient. Empty SET purges learned routes, contexts and unicast peers, preserving RX encoding and local advertisements. |
 | ESPNOW_ROUTE_EXPIRED | 2000010 | Unsolicited IS | Invalidated handle (u32), peer MAC. Removes only that generation from Linux's read-only context cache. |
 | ESPNOW_PHY_RATE | 2000012 | GET, SET | Common broadcast/unicast PHY policy in integer kbps (u32 LE), default 1000. Accept 250, 500, 1000, 2000, 5500, 6000, 9000, 11000, 12000, 18000 or 24000. |
+| ESPNOW_FLEET_KEY | 2000014 | GET, SET | Native only. GET returns one byte (0 embedded, 1 RAM override). SET accepts exactly 32 raw bytes and returns LAST_STATUS only. |
+| ESPNOW_PEER_STATE | 2000015 | GET → IS | Empty request. Repeated 16-byte records in MAC order. Each contains MAC (6 bytes), last advertisement RSSI (i8 dBm), key verdict (u8, 0 unknown, 1 matched, 2 mismatched), advertisement age (u32 LE ms), ACK timeouts (u32 LE). |
+
+A key change requires an idle radio. Reject pending transmissions or retries
+with BUSY. Remove peers, invalidate routes and clear replay history before
+installing the new key. Advertisements resume discovery. Verify that a reboot
+restores the embedded key and that neither GET nor SET echoes key bytes.
 
 The optional transport peer property `2000013` uses six-byte endpoints: four
 IPv4 octets followed by a big-endian port. A GET with an empty payload starts

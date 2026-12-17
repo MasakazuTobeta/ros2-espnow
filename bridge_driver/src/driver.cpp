@@ -3,7 +3,7 @@
 #include "serial_events.hpp"
 #include "rpc_events.hpp"
 #include "boot_tool.hpp"
-#include "transport_peers.hpp"
+#include "transport_services.hpp"
 #include <std_srvs/srv/set_bool.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <filesystem>
@@ -105,7 +105,7 @@ public:
             last_error_ = "Cannot open configured serial port";
         }
         setup_usb_services();
-        transport_peers_ = std::make_unique<TransportPeers>(*this, link_, [this] { return identified_; });
+        transport_services_ = std::make_unique<TransportServices>(*this, link_, [this] { return identified_; });
         setup_radio_rate();
         link_.property_received = [this](uint32_t property, bridge::ByteView value) { property_received(property, value); };
         link_.pressure = [this](size_t used, size_t capacity) {
@@ -281,15 +281,6 @@ private:
                    std::shared_ptr<ConnectionState::Response> response) {
                 connection_state(*response);
             });
-    }
-    static std::string mac_text(bridge::ByteView address)
-    {
-        std::ostringstream mac;
-        for (auto byte : address) {
-            if (mac.tellp() > 0) mac << ':';
-            mac << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
-        }
-        return mac.str();
     }
     void connection_state(ConnectionState::Response &response)
     {
@@ -1036,7 +1027,7 @@ private:
         }
         offline_ = true;
         identified_ = false;
-        transport_peers_->disconnected();
+        transport_services_->disconnected();
         synchronized_ = false;
         rate_applied_ = 0;
         rate_pending_ = false;
@@ -1102,7 +1093,7 @@ private:
     }
     rclcpp::Clock diagnostics_clock_{RCL_STEADY_TIME};
     Link link_;
-    std::unique_ptr<TransportPeers> transport_peers_;
+    std::unique_ptr<TransportServices> transport_services_;
     BootTool boot_tool_;
     std::string esptool_path_, last_error_;
     uint64_t disconnect_count_ = 0;

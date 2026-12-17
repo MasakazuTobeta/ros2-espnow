@@ -15,13 +15,18 @@ Bytes command(unsigned operation, unsigned property, const Bytes &value = {})
 }
 
 struct Radio {
-    Bytes local{2,0,0,0,0,9}, first{2,0,0,0,0,1}, second{2,0,0,0,0,2};
+    Bytes local, wire, first{2,0,0,0,0,1}, second{2,0,0,0,0,2};
     std::vector<Bytes> serial, sent;
     std::vector<std::pair<Bytes, bool>> edits;
     bool reject_insert = false, reject_remove = false;
     bridge::NetworkCore core;
-    explicit Radio(unsigned capacity = 20)
-        : core(local, [&](const auto &mac, const auto &) { sent.push_back(mac); return true; },
+    explicit Radio(unsigned capacity = 20, uint8_t id = 9)
+        : local{2,0,0,0,0,id},
+          core(local, [&](const auto &mac, const auto &frame) {
+                   wire = frame;
+                   sent.push_back(mac);
+                   return true;
+               },
                [&](const auto &message) { serial.push_back(message); return true; }, false, capacity)
     {
         core.change_peer = [&](const auto &mac, bool insert) {
@@ -30,7 +35,7 @@ struct Radio {
         };
     }
     void advertise(const Bytes &mac, const std::string &json, unsigned scope = 0)
-    { core.receive(mac, bridge::radio_frame(scope, 0x101, mac, Bytes(json.begin(), json.end()))); }
+    { core.receive(mac, bridge::radio_frame(scope, 0x101, mac, Bytes(json.begin(), json.end())), bridge::Delivery::broadcast); }
     Bytes get(unsigned property, const Bytes &query = {})
     {
         serial.clear();
@@ -296,8 +301,109 @@ void route_purge_preserves_usb_encoding_and_relearns_fresh_context()
     require(current != old && current.front() == 1);
 }
 
+void invalid_delivery_has_no_side_effects()
+{
+    using bridge::Delivery;
+    Radio radio;
+    const auto &mac = radio.first;
+    unsigned dropped = 0;
+    auto reject = [&](uint16_t code, Delivery delivery, const Bytes &payload) {
+        radio.core.receive(mac, bridge::radio_frame(0, code, mac, payload), delivery);
+        ++dropped;
+    };
+    for (auto code : {0x201, 0x202, 0x301, 0x302, 0x401, 0x402, 0x403, 0x404, 0x405,
+                      0x406, 0x410, 0x411, 0x412, 0x501, 0x502, 0x503, 0xffff})
+        reject(code, Delivery::broadcast, Bytes(32));
+    reject(bridge::advertisement_code, Delivery::unicast, Bytes(topic.begin(), topic.end()));
+    reject(0xffff, Delivery::unicast, Bytes(32));
+    radio.core.tick(1);
+    require(radio.serial.empty() && radio.edits.empty() && radio.sent.empty());
+    const auto stats = radio.get(bridge::stats_property);
+    bridge::Reader counters(stats);
+    counters.take_view(21);
+    require(counters.number(4) == dropped);
+    radio.advertise(mac, topic);
+    require(radio.routes(0, 1, 2).front() == 1);
+}
+
+void enable_probes(Radio &radio)
+{
+    radio.core.probes.random = [seq = radio.local.back()](uint8_t *out, size_t size) mutable {
+        std::fill_n(out, size, ++seq);
+    };
+    radio.core.probes.sign = [](bridge::ByteView, uint8_t *tag) {
+        std::fill_n(tag, 16, 42);
+        return true;
+    };
+    radio.core.usb(command(3, bridge::advertise_property, {1,1,0,0}));
+}
+
+void only_fresh_proofs_change_or_renew_the_verdict()
+{
+    Radio a, b(17, 1);
+    enable_probes(a);
+    enable_probes(b);
+    auto accept = [](Radio &to, const Radio &from) {
+        to.core.receive(from.local, from.wire, bridge::Delivery::broadcast);
+    };
+    auto verdict = [&](Radio &radio) { return radio.get(bridge::peer_state_property).at(7); };
+    a.core.tick(0);
+    accept(b, a);
+    require(verdict(b) == 0);
+    b.core.tick(0);
+    accept(a, b);
+    require(verdict(a) == 1);
+    const auto replay = b.wire;
+    b.core.probes.sign = [](bridge::ByteView, uint8_t *tag) {
+        std::fill_n(tag, 16, 43);
+        return true;
+    };
+    a.core.tick(1000);
+    accept(b, a);
+    b.core.tick(1000);
+    accept(a, b);
+    require(verdict(a) == 2);
+    a.core.tick(2000);
+    a.core.receive(b.local, replay, bridge::Delivery::broadcast);
+    require(verdict(a) == 2);
+    accept(a, b);
+    a.core.tick(6000);
+    require(verdict(a) == 0);
+    a.core.tick(7000);
+    require(a.get(bridge::peer_state_property).empty());
+}
+
+void full_fleet_probes_leave_room_for_rotating_descriptors()
+{
+    Radio a(17, 99);
+    enable_probes(a);
+    for (uint8_t i = 1; i <= 17; ++i) {
+        Radio peer(17, i);
+        enable_probes(peer);
+        peer.core.tick(0);
+        a.core.receive(peer.local, peer.wire, bridge::Delivery::broadcast);
+    }
+    Bytes config{1,1,0,0};
+    for (unsigned i = 0; i < 30; ++i) {
+        config.push_back(0);
+        bridge::number(config, i, 4);
+        bridge::number(config, 1, 4);
+    }
+    a.core.usb(command(3, bridge::advertise_property, config));
+    for (unsigned t : {0, 1000}) {
+        a.core.tick(t);
+        std::string probe;
+        auto entries = bridge::parse_descriptors(bridge::parse_radio(a.wire).payload, &probe);
+        require(probe.size() == 464 && a.wire.size() <= 1470 && entries.size() == 19);
+        require(entries.count({0, t ? 29u : 18u, 1}));
+    }
+}
+
 int main()
 {
+    only_fresh_proofs_change_or_renew_the_verdict();
+    full_fleet_probes_leave_room_for_rotating_descriptors();
+    invalid_delivery_has_no_side_effects();
     outgoing_advertisements_preserve_format_and_retry_after_allocation_failure();
     discovery_bootstraps_without_linux_peer_edits();
     endpoint_lookup_preserves_mac_order_and_independent_expiry();

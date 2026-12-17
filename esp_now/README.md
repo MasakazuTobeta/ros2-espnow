@@ -8,6 +8,25 @@ configured timing. See the [scheduling design](../docs/topic-latency.md#event-dr
 The production target is XIAO ESP32-C6. The harness also supports Core2 V1.1
 through its onboard USB-UART bridge. CI builds C3, S3 and C6 with ESP-IDF 5.4.
 
+## Fleet key
+
+The first native build creates a random 32-byte key at
+`.runtime/esp_now/fleet.key` in the repository root. All native builds in
+this checkout reuse it across chip targets, build directories and
+`idf.py fullclean`. Back it up securely before removing `.runtime/`.
+
+For another checkout, securely copy the key to the same location before
+building or pass `-D BRIDGE_KEY_FILE=/absolute/path/to/fleet.key` to
+[idf.py](../TEST.md#esp32-firmware). Different keys and older plaintext
+firmware allow discovery but prevent unicast communication.
+
+Each ESP32 boot restores the embedded key. The driver can load a
+[temporary key](../docs/driver.md#temporary-fleet-key) into RAM over USB.
+
+Keep the key, build directory and firmware private. The binary contains
+the key. The pytest build matrix uses disposable checkouts with independent
+test keys, so use CI artifacts only for testing.
+
 ## Build profiles
 
 | Profile | Purpose |

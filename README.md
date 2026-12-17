@@ -11,8 +11,9 @@ without a Wi-Fi access point.
 | Without hardware | Run one [UDP-NOW emulator](udp_now/README.md) per virtual board and point each driver at its emulator's serial port. |
 
 Discovery, domain separation and forwarding have been verified with up to four
-XIAO ESP32-C6 boards. Sustained load and range remain open. The current release
-requires trusted peers because radio traffic is unencrypted and unauthenticated.
+XIAO ESP32-C6 boards. Sustained load and range remain open. ESP-NOW encrypts
+unicast traffic for up to 18 boards sharing a [fleet key](esp_now/README.md#fleet-key).
+Use trusted networks for plaintext discovery and UDP-NOW.
 See the [hardware results](TEST.md#hardware-validation),
 [Topic performance measurements](docs/topic-latency.md#repeated-evaluation-2026-12-11),
 [Service performance measurements](docs/service-latency.md) and [trust model](docs/discovery.md#trust-model).

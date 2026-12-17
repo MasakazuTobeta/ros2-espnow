@@ -4,7 +4,7 @@
 #include "bridge_events.hpp"
 #include "driver/gpio.h"
 #include "esp_event.h"
-#include "esp_now.h"
+#include "radio_keys.hpp"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
@@ -14,6 +14,9 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+
+static_assert(CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM >= bridge::native_peer_capacity,
+              "Use sdkconfig.esp_now with 17 encrypted peers");
 
 class RadioAdapter {
 public:
@@ -40,10 +43,23 @@ public:
         ESP_ERROR_CHECK(esp_wifi_set_protocol(WIFI_IF_STA, protocols | WIFI_PROTOCOL_LR));
         ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
         ESP_ERROR_CHECK(esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE));
+        ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_STA, local_mac_));
         ESP_ERROR_CHECK(esp_now_init());
+        std::memcpy(secret_, radio_keys::fleet_key, sizeof(secret_));
+        ESP_ERROR_CHECK(radio_keys::install_pmk(secret_));
         ESP_ERROR_CHECK(esp_now_register_recv_cb(received));
         ESP_ERROR_CHECK(esp_now_register_send_cb(sent));
         ESP_ERROR_CHECK(peer(bridge::broadcast, true) ? ESP_OK : ESP_FAIL);
+    }
+    bool sign_probe(bridge::ByteView data, uint8_t *tag) const
+    {
+        return radio_keys::derive(secret_, data.data(), data.size(), tag);
+    }
+    bool replace_key(bridge::ByteView key)
+    {
+        if (key.size() != sizeof(secret_) || radio_keys::install_pmk(key.data()) != ESP_OK) return false;
+        std::memcpy(secret_, key.data(), sizeof(secret_));
+        return true;
     }
     bool channel(uint8_t value)
     {
@@ -61,7 +77,11 @@ public:
         esp_now_peer_info_t config{};
         std::memcpy(config.peer_addr, mac.data(), 6);
         config.ifidx = WIFI_IF_STA;
-        if (esp_now_add_peer(&config) != ESP_OK) return false;
+        config.encrypt = mac != bridge::broadcast;
+        if (config.encrypt && !radio_keys::pair(secret_, local_mac_, config.peer_addr, config.lmk)) return false;
+        const auto result = esp_now_add_peer(&config);
+        mbedtls_platform_zeroize(config.lmk, sizeof(config.lmk));
+        if (result != ESP_OK) return false;
         if (apply_rate(mac, rate_)) return true;
         ESP_ERROR_CHECK(esp_now_del_peer(mac.data()));
         return false;
@@ -95,8 +115,9 @@ public:
         uint8_t slot;
         for (unsigned i = 0; i < bridge::radio_receive_batch && xQueueReceive(input_, &slot, 0) == pdTRUE; ++i) {
             const auto &packet = rx_packets_[slot];
-            core.receive(bridge::Bytes(packet.mac, packet.mac + 6),
-                         bridge::ByteView(packet.data, packet.size), packet.rssi);
+            if (packet.delivery == bridge::Delivery::unicast && !esp_now_is_peer_exist(packet.mac)) ++drops_;
+            else core.receive(bridge::Bytes(packet.mac, packet.mac + 6),
+                              bridge::ByteView(packet.data, packet.size), packet.delivery, packet.rssi);
             release_rx_slot(slot);
         }
         core.receive_drops(drops_.exchange(0));
@@ -129,7 +150,7 @@ private:
     static constexpr unsigned rx_queue_capacity = 16;
     static constexpr unsigned rx_slot_count = rx_queue_capacity + 1;
     static_assert(rx_slot_count < 32);
-    struct Packet { uint8_t mac[6]; uint16_t size; int8_t rssi; uint8_t data[bridge::radio_frame_limit]; };
+    struct Packet { uint8_t mac[6]; uint16_t size; int8_t rssi; bridge::Delivery delivery; uint8_t data[bridge::radio_frame_limit]; };
     static void antenna()
     {
 #if CONFIG_BRIDGE_XIAO_C6
@@ -148,6 +169,8 @@ private:
     }
     static bool enqueue_received(const esp_now_recv_info_t *info, const uint8_t *data, uint16_t size)
     {
+        const bool group = info->des_addr[0] & 1;
+        if (group && std::memcmp(info->des_addr, bridge::broadcast.data(), 6)) return false;
         const auto free_slots = free_rx_slots_.load(std::memory_order_relaxed);
         if (!free_slots) return false;
         const auto slot = uint8_t(__builtin_ctz(free_slots));
@@ -156,6 +179,7 @@ private:
         auto &packet = rx_packets_[slot];
         std::memcpy(packet.mac, info->src_addr, 6);
         std::memcpy(packet.data, data, size);
+        packet.delivery = group ? bridge::Delivery::broadcast : bridge::Delivery::unicast;
         packet.size = size;
         packet.rssi = info->rx_ctrl->rssi;
         if (xQueueSend(input_, &slot, 0) == pdTRUE) return true;
@@ -179,6 +203,8 @@ private:
     inline static std::atomic<uint32_t> free_rx_slots_{(uint32_t{1} << rx_slot_count) - 1};
     inline static std::atomic<uint32_t> drops_{0};
     inline static std::atomic<bool> lost_completion_{false};
+    uint8_t secret_[bridge::fleet_key_size]{};
+    uint8_t local_mac_[6]{};
     bool active_ = false;
     uint8_t channel_ = 1;
     uint32_t rate_ = 1000;

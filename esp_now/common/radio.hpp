@@ -26,6 +26,9 @@ constexpr uint32_t routes_property = 2000009;
 constexpr uint32_t expired_property = 2000010;
 constexpr uint32_t rate_property = 2000012;
 constexpr uint32_t transport_peers_property = 2000013;
+constexpr uint32_t fleet_key_property = 2000014;
+constexpr uint32_t peer_state_property = 2000015;
+constexpr std::size_t fleet_key_size = 32;
 constexpr std::size_t ipv4_endpoint_size = 6, transport_peer_page_size = 128;
 inline constexpr std::array<uint32_t, 11> phy_rates_kbps{
     250, 500, 1000, 2000, 5500, 6000, 9000, 11000, 12000, 18000, 24000};
@@ -49,7 +52,7 @@ bool change_phy_rate(const std::set<Bytes> &peers, uint32_t previous, uint32_t n
 }
 constexpr std::size_t duplicate_capacity = 128;
 constexpr std::size_t radio_frame_limit = 1470;
-constexpr uint16_t native_peer_capacity = 19;
+constexpr uint16_t native_peer_capacity = 17;
 
 constexpr uint16_t advertisement_code = 0x101;
 constexpr uint16_t topic_code = 0x201;
@@ -148,6 +151,20 @@ inline bool acknowledged_sample(uint16_t code)
 {
     return code == acknowledged_topic_code || code == acknowledged_feedback_code;
 }
+enum class Delivery : uint8_t { unicast, broadcast };
+
+inline bool unicast_mac(const Bytes &mac)
+{
+    return mac.size() == 6 && !(mac.front() & 1);
+}
+
+inline bool valid_delivery(uint16_t code, Delivery delivery)
+{
+    if (delivery == Delivery::broadcast) return code == advertisement_code;
+    return code == topic_code || acknowledged_sample(code) || is_exchange(code) ||
+           code == feedback_code || code == status_code || ack_code(code);
+}
+
 inline bool topic_data_code(uint16_t code)
 {
     return code == topic_code || code == acknowledged_topic_code;

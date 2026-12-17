@@ -51,6 +51,7 @@ sys.exit(1 if (root / 'fail').exists() else 0)
         process = subprocess.Popen([
             '/tmp/ws/install/bridge_driver/lib/bridge_driver/driver', '--ros-args',
             '-p', 'port:=' + port, '-p', 'config_file:=' + str(config),
+            '-p', 'fleet_key_dir:=' + str(tmp_path / 'keys'),
             '-p', 'esptool_path:=' + str(tool), '-p', 'mode_switch_timeout_sec:=2.0'],
             stdout=log, stderr=log)
     try:
@@ -80,6 +81,72 @@ def status(usb):
     result = response(node, state.call_async(Trigger.Request()))
     assert result.success
     return SimpleNamespace(**json.loads(result.message))
+
+
+def key_request(path):
+    value = ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=str(path))
+    return SetParametersAtomically.Request(parameters=[Parameter(name='path', value=value)])
+
+
+def test_temporary_key_is_explicit_and_checked(usb):
+    node, radio, _, _, root, _ = usb
+    client = node.create_client(SetParametersAtomically, '/espnow_driver/reload_fleet_key')
+    assert client.wait_for_service(timeout_sec=2)
+    keys = root / 'keys'
+    keys.mkdir()
+    outside = root / 'outside.key'
+    outside.write_bytes(os.urandom(32))
+    (keys / 'link.key').symlink_to(outside)
+    for invalid in ['', outside, '../outside.key', 'sub/file.key', keys / '..' / 'outside.key']:
+        result = response(node, client.call_async(key_request(invalid))).result
+        assert not result.successful
+    for name, mode, size, status_code in [
+            ('unsupported', None, 32, 2), ('short', 0, 31, 3), ('long', 0, 33, 3),
+            ('link.key', 0, None, 3), ('busy', 0, 32, 12),
+            ('a.key', 0, 32, 0), (keys / 'b.key', 1, 32, 0)]:
+        key = os.urandom(size or 32)
+        if size:
+            (keys / name).write_bytes(key)
+        future = client.call_async(key_request(name))
+        tid, payload = radio.expect(2, 2000014)
+        assert not payload
+        if mode is None:
+            radio.reply(tid, 6, 0, bytes([status_code]))
+        else:
+            radio.reply(tid, 6, 2000014, bytes([mode]))
+            if size == 32:
+                tid, payload = radio.expect(3, 2000014)
+                assert payload == key
+                radio.reply(tid, 6, 0, bytes([status_code]))
+        result = response(node, future).result
+        assert result.successful == (status_code == 0)
+        assert key.hex() not in result.reason
+
+
+def test_peer_state(usb):
+    node, radio, _, _, _, _ = usb
+    client = node.create_client(Trigger, '/espnow_driver/get_peer_state')
+    assert client.wait_for_service(timeout_sec=2)
+
+    def query(data, prop=2000015):
+        future = client.call_async(Trigger.Request())
+        tid, payload = radio.expect(2, 2000015)
+        assert not payload
+        radio.reply(tid, 6, prop, data)
+        return response(node, future)
+
+    assert not query(b'\x02', 0).success
+    assert not query(b'bad').success
+    assert not query(bytes(7) + b'\x03' + bytes(8)).success
+    assert json.loads(query(b'').message) == {'peers': []}
+    data = b''.join(struct.pack('<6sbBII', bytes([2, 0, 0, 0, 0, i]), -60 + i, i, 500 + i, i)
+                    for i in range(3))
+    result = query(data)
+    assert result.success
+    assert json.loads(result.message)['peers'] == [
+        dict(mac=f'02:00:00:00:00:0{i}', rssi=-60 + i, key_status=label,
+             last_seen_ms_ago=500 + i, ack_timeouts=i)
+        for i, label in enumerate(['unknown', 'matched', 'mismatched'])]
 
 
 def test_transport_peer_services_forward_management_over_spinel(usb):
@@ -181,6 +248,13 @@ def check_live_peer_services(node, port, retained, added):
     group = MutuallyExclusiveCallbackGroup()
     node.create_service(AddTwoInts, '/side2/sum', add, callback_group=group)
     assert all(client.wait_for_service(timeout_sec=8) for client in (state, listing, editing, proxy))
+    peers = node.create_client(Trigger, prefix + 'get_peer_state')
+    assert peers.wait_for_service(timeout_sec=3)
+    reply = response(node, peers.call_async(Trigger.Request()))
+    assert reply.success
+    peer, = json.loads(reply.message)['peers']
+    assert peer['mac'] == '02:00:00:00:00:02'
+    assert peer['rssi'] == -40 and peer['key_status'] == 'unknown' and peer['ack_timeouts'] == 0
     old = connection_state(node, state)
     pending = proxy.call_async(AddTwoInts.Request(a=17, b=25))
     try:

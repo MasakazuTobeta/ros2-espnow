@@ -206,7 +206,7 @@ def test_readback_and_timeout():
         a, b = pair
         mac_a, mac_b = configure(pair)
         info = a.command(2, 2000000)
-        assert struct.unpack('<H6sHH', info[2]) == (1, mac_a, 1470, 19)
+        assert struct.unpack('<H6sHH', info[2]) == (1, mac_a, 1470, 17)
         assert a.command(2, 2000001)[2] == mac_b
         # Reject a host request with the wrong scope before radio submission.
         frame = radio(0x301, mac_a, b'12345678' + bytes(8), scope=456)
@@ -216,9 +216,31 @@ def test_readback_and_timeout():
         frame = radio(0x301, mac_a, b'12345678' + bytes(8))
         assert a.send(mac_b, frame)[2] == b'\x00'
         assert a.event(2000005) == mac_b + b'12345678' + b'\x00'
+        peer = a.command(2, 2000015)[2]
+        mac, rssi, verdict, age, failures = struct.unpack('<6sbBII', peer)
+        assert (mac, rssi, verdict, failures) == (mac_b, -40, 0, 1)
+        assert age < 5000
+        assert a.send(mac_b, radio(0x202, mac_a, bytes(16)))[2] == b'\x00'
+        time.sleep(0.1)
+        assert struct.unpack('<6sbBII', a.command(2, 2000015)[2])[-1] == 2
         value = struct.pack('<BBH', 0, 3, 123)
         assert a.command(3, 2000002, value)[2] == value
         assert a.command(2, 2000002)[2] == value
+
+
+def check_peer_capacity(host):
+    peers = [bytes((2, 0, 0, 1, 0, i)) for i in range(18)]
+    for mac in peers[:17]:
+        assert host.command(4, 2000001, mac) == (7, 2000001, mac)
+    assert host.command(4, 2000001, peers[-1]) == (6, 0, b'\x0b')
+    assert host.command(2, 2000001)[2] == b''.join(peers[:17])
+    assert host.command(5, 2000001, peers[0]) == (8, 2000001, peers[0])
+    assert host.command(4, 2000001, peers[-1]) == (7, 2000001, peers[-1])
+
+
+def test_peer_capacity():
+    with hosts() as pair:
+        check_peer_capacity(pair[0])
 
 
 def test_invalid_configuration_is_atomic():
@@ -410,7 +432,7 @@ def exercise_live_edit(host, peers, local_address):
     assert set(routes) == {mac_retained, mac_removed}
 
     edit_live_peer(host, 3, added, status=3)
-    broadcast = radio(0x201, mac_local, b'after-invalid-config')
+    broadcast = radio(0x101, mac_local, advertisement)
     assert host.send(bytes([255]) * 6, broadcast) == (6, 0, b'\x00')
     assert_udp_frame(retained, broadcast)
     assert_udp_frame(removed, broadcast)
@@ -464,15 +486,16 @@ def exercise_live_edit(host, peers, local_address):
 
 
 @pytest.fixture
-def live_radio(tmp_path):
+def live_radio(tmp_path, request):
     with contextlib.ExitStack() as stack:
         local, *peers = [stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
                          for _ in range(4)]
         for sock in (local, *peers):
             sock.bind(('127.0.0.1', 0))
         local_address = local.getsockname()
+        bind = getattr(request, 'param', local_address[0])
         settings = ('mac: "02:00:00:00:00:01"\n'
-                    f'bind: "{live_peer_endpoint(local)}"\n')
+                    f'bind: "{bind}:{local_address[1]}"\n')
         local.close()
         config = tmp_path / 'live.yaml'
         config.write_text(settings + 'peers: ' + json.dumps([live_peer_endpoint(p) for p in peers[:2]]) + '\n')
@@ -487,6 +510,52 @@ def live_radio(tmp_path):
 
 def test_edit_udp_peers_keeps_existing_pty_and_routes(live_radio):
     exercise_live_edit(*live_radio)
+
+
+def check_radio_destinations(host, local, remote):
+    broadcast = bytes([255]) * 6
+    invalid = (6, 0, b'\x03')
+    for code in (0x201, 0x202, 0x301, 0x302, 0x401, 0x402, 0x403, 0x404, 0x405, 0x406,
+                 0x410, 0x411, 0x412, 0x501, 0x502, 0x503, 0xffff):
+        assert host.send(broadcast, radio(code, local, bytes(32))) == invalid
+    for code in (0x101, 0x407, 0xffff):
+        wire = radio(code, local, b'{"topics":[]}')
+        assert host.send(remote, wire) == invalid
+        assert host.command(3, 2000006, struct.pack('<IH', 1, len(wire)) + wire) == invalid
+
+
+@pytest.mark.parametrize('live_radio', ['0.0.0.0'], indirect=True)
+def test_ip_broadcast_cannot_deliver_topic(live_radio):
+    host, (peer, _, _), address = live_radio
+    peer.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    remote = bytes.fromhex('020000000002')
+    wire = radio(0x201, remote, bytes(8), 0)
+    peer.sendto(wire, ('127.255.255.255', address[1]))
+    with pytest.raises(TimeoutError):
+        host.event(2000004, timeout=0.1)
+    assert struct.unpack_from('<I', host.command(2, 2000003)[2], 21)[0] == 1
+    peer.sendto(wire, address)
+    assert host.radio_event(0x201) == wire
+
+
+def test_radio_destinations(live_radio):
+    host, (peer, other, _), address = live_radio
+    local = bytes.fromhex('020000000001')
+    remote = bytes.fromhex('020000000002')
+    assert host.command(3, 2000002, struct.pack('<BBH', 0, 3, 123))[:2] == (6, 2000002)
+    peer.sendto(radio(0x101, remote, b'{"topics":[]}'), address)
+    host.radio_event(0x101)
+    check_radio_destinations(host, local, remote)
+    assert_udp_silent(peer)
+    assert_udp_silent(other)
+    # An undefined function cannot change an existing MAC-to-IP route.
+    other.sendto(radio(0x407, remote, bytes(32)), address)
+    with pytest.raises(TimeoutError):
+        host.event(2000004, timeout=0.1)
+    assert struct.unpack_from('<I', host.command(2, 2000003)[2], 21)[0] == 1
+    valid = radio(0x201, local, bytes(8))
+    assert host.send(remote, valid) == (6, 0, b'\0')
+    assert_udp_frame(peer, valid)
 
 
 def test_feedback_retries_and_duplicate_acks(live_radio):

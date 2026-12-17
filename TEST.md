@@ -128,12 +128,18 @@ excludes devices open by accessible host processes or mapped into running Docker
 containers. Detection is best effort; keep test devices dedicated to this suite.
 Only devices returning the matching MAC and native Spinel radio profile are used.
 The profile must support ESP-owned routed encoding 4 and the common PHY-rate
-property; older installed firmware
-is skipped and must be upgraded separately.
+property and report 17 unicast slots. Upgrade older boards separately.
+Use the same [fleet key](esp_now/README.md#fleet-key) on all test boards.
+For a negative check, flash one board with a different key. Verify that
+advertisements still arrive and neither application receives unicast data.
+Repeat with matching keys and verify delivery in both directions.
+For the [temporary key](docs/driver.md#temporary-fleet-key) check, override
+one board, then both, and finally reset both. Expect unicast to fail only
+in the mismatched phase. Avoid toggling USB reset lines between phases.
 With fewer than two eligible devices, the hardware case is skipped. No hardware
 is needed for the remaining root tests or CI.
 
-The automatic case checks maximum-length escaped frames, oversized-frame
+The automatic case checks the 17-peer limit, slot reuse, maximum-length escaped frames, oversized-frame
 rejection, 1 Hz advertisements, Feedback replay and retry exhaustion,
 and ROS Topic, Service and Action forwarding
 (including cancellation). It runs

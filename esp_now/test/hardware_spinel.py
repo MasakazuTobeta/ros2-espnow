@@ -38,7 +38,7 @@ def test_identity_and_repeated_queries(host):
     assert len(result[2]) == 12
     assert struct.unpack('<H', result[2][:2])[0] == 1
     limit, peers = struct.unpack('<HH', result[2][8:])
-    assert limit == 1470 and peers in (19, 20)
+    assert limit == 1470 and peers in (17, 20)
     for _ in range(100):
         assert host.command(2, 2000000) == result
 

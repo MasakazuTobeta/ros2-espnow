@@ -108,7 +108,46 @@ routes and unicast peers. The broadcast peer stays registered. The
 
 ## Trust model
 
-The first release assumes a trusted radio environment. A peer discovered in the same scope may invoke Services and Actions exposed through YAML, subject to the normal routing rules. Discovery and MAC registration establish routes without authenticating the sender. Radio frames are unencrypted. Key-based peer authentication and radio encryption are planned for a future release.
+Native ESP-NOW encrypts unicast data and ACKs with SDK CCMP. Each board
+registers up to 17 encrypted peers (18 boards including itself). Broadcast
+discovery stays public and unauthenticated. Both boards must learn each
+other before exchanging encrypted data. An empty advertisement is enough.
+
+Only discovery advertisements may use the broadcast MAC. All other
+defined functions require unicast. Reject unknown functions and mismatched
+destinations before learning peers, processing ACKs or forwarding over USB.
+Count rejected radio frames as RX drops. Invalid USB send requests return
+INVALID_ARGUMENT. Verify both directions, including routed sends.
+
+A private 32-byte fleet key is embedded at build time. Derive the 16-byte
+PMK and LMK from the first 16 bytes of HMAC-SHA256 keyed by the fleet key.
+The PMK input is ASCII `PMK`. The LMK input is ASCII `LMK` followed by the
+two six-byte station MACs in ascending byte order. Registration failure
+never enables plaintext unicast.
+
+Use [private firmware builds](../esp_now/README.md#fleet-key) on trusted
+devices. Every holder of the fleet key can derive every pair's keys.
+Discovery can still consume slots or influence routing. Keep UDP-NOW on
+a trusted network. It emulates the peer limit without radio encryption.
+
+## Peer diagnostics
+
+Each native advertisement adds a `probe` hex string. It carries a new
+12-byte random challenge, the latest challenge from each live advertising
+peer in MAC order, then a 16-byte tag. Compute the tag as the first 16 bytes
+of HMAC-SHA256 under the active fleet key over ASCII `ADV1`, the two-byte
+big-endian scope, sender MAC and all challenge bytes in wire order.
+
+A receiver evaluates a tag only when the echo list contains a recent local
+challenge (less than three seconds old) newer than the last one evaluated
+for that peer. A repeated proof cannot renew the verdict. Purge and local
+key changes discard challenges. Results expire with the advertisement lease.
+A missing probe, a legacy peer or UDP-NOW gives `unknown`. A fresh invalid
+tag gives `mismatched`, including possible tampering. This diagnostic
+does not authenticate descriptors or authorize traffic. Routing is unchanged.
+
+Check matching and split fleets, replay, timeouts, expiry and recovery with
+the [peer state service](driver.md#peer-state).
 
 ## Provisional wire format
 
@@ -183,9 +222,9 @@ before merging any leases. Inspect queue depths and drops through `ESPNOW_STATS`
 ## Packet capacity
 
 A 1,470-byte frame includes 14 bytes of header and CRC. The core sends up to
-29 complete descriptors per tick across the three JSON arrays and resumes
+29 complete descriptors per tick without probes and 19–28 with probes. It resumes
 at the next descriptor on the following tick. Each frame stands alone.
-For a nonempty list of N descriptors, allow more than `ceil(N / 29)` seconds
+For a nonempty list of N descriptors, allow more than `ceil(N / 19)` seconds
 for discovery expiry, with margin for jitter and packet loss.
 
 ## Application data frame limit

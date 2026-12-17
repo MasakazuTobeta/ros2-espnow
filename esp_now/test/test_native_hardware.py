@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'udp_now/test'))
-from test_spinel import Host, check_bounded_advertisement_load, hdlc, packed, radio
+from test_spinel import Host, check_bounded_advertisement_load, check_peer_capacity, check_radio_destinations, hdlc, packed, radio
 
 EVIDENCE = Path('/evidence')
 
@@ -26,7 +26,7 @@ def probe(device):
         result = host.command(2, 2000000)
         assert result[:2] == (6, 2000000)
         version, mac, limit, peers = struct.unpack('<H6sHH', result[2])
-        assert (version, limit, peers) == (1, 1470, 19)
+        assert (version, limit, peers) == (1, 1470, 17)
         assert mac.hex(':') == device['mac']
         assert host.command(2, 2000006) == (6, 2000006, b'\x04')
         rate = host.command(2, 2000012)
@@ -125,11 +125,12 @@ def test_configurable_phy_rates_and_lr_reception(pair):
     source, receiver = hosts
     # Policy is installed before peer registration, then changed on the live peer.
     set_phy_rate(source, struct.pack('<I', 250))
-    initial = radio(0x201, macs[0], b'LR-broadcast-before-peer-registration')
+    initial = radio(0x101, macs[0], b'{"topics":[]}')
     assert source.send(bytes([255]) * 6, initial) == (6, 0, b'\0')
-    assert receiver.radio_event(0x201) == initial
+    assert receiver.radio_event(0x101) == initial
     assert source.command(4, 2000001, macs[1])[:2] == (7, 2000001)
     assert receiver.command(4, 2000001, macs[0])[:2] == (7, 2000001)
+    check_radio_destinations(source, macs[0], macs[1])
     # Keep automatic functional checks independent of high-rate RF margins.
     rates = [250, 500, 1000, 5500, 6000]
     deliveries = 0
@@ -141,9 +142,9 @@ def test_configurable_phy_rates_and_lr_reception(pair):
             wire = radio(0x201, macs[0], struct.pack('<II', rate, index) + bytes(1024))
             assert source.send(macs[1], wire) == (6, 0, b'\0'), (rate, index)
             assert receiver.radio_event(0x201) == wire
-            announcement = radio(0x201, macs[0], struct.pack('<II', rate, index) + b'broadcast')
+            announcement = radio(0x101, macs[0], b'{"topics":[]}')
             assert source.send(bytes([255]) * 6, announcement) == (6, 0, b'\0')
-            assert receiver.radio_event(0x201) == announcement
+            assert receiver.radio_event(0x101) == announcement
             # Reverse direction stays at 1 Mbps, including when source TX is LR.
             reverse = radio(0x201, macs[1], struct.pack('<II', rate, index))
             assert receiver.send(macs[0], reverse) == (6, 0, b'\0')
@@ -167,6 +168,7 @@ def radio_counts(host):
 def test_feedback_replay_and_retry_limit(pair):
     (sender, receiver), (source, target) = pair
     assert sender.command(4, 2000001, target)[:2] == (7, 2000001)
+    assert receiver.command(4, 2000001, source)[:2] == (7, 2000001)
     prefix = os.urandom(4) + struct.pack('>III', 1, 10, 20)
     body = b'\x00\x01\x00\x00' + os.urandom(16) + bytes(4)
     wire = radio(0x412, source, prefix + body)
@@ -199,6 +201,7 @@ def test_feedback_replay_and_retry_limit(pair):
 def test_maximum_escaped_frame(pair):
     hosts, macs = pair
     assert hosts[0].command(4, 2000001, macs[1])[:2] == (7, 2000001)
+    assert hosts[1].command(4, 2000001, macs[0])[:2] == (7, 2000001)
     lengths = []
     for index in range(20):
         payload = struct.pack('<I', index) + bytes([0x7d]) * 1452
@@ -214,6 +217,29 @@ def test_maximum_escaped_frame(pair):
     assert hosts[0].command(2, 2000000)[:2] == (6, 2000000)
     (EVIDENCE / 'maximum-frame.json').write_text(
         json.dumps(dict(deliveries=20, oversized_rejected=True, usb_lengths=lengths)))
+
+
+def test_encrypted_peer_capacity(pair):
+    hosts, _ = pair
+    check_peer_capacity(hosts[0])
+
+
+def test_peer_key_confirmation(pair):
+    hosts, macs = pair
+    for host in hosts:
+        if host.command(2, 2000015) == (6, 0, b'\x02'):
+            pytest.skip('Firmware predates peer diagnostics')
+        host.command(3, 2000002, struct.pack('<BBH', 1, 1, 123))
+    for i, host in enumerate(hosts):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            records = struct.iter_unpack('<6sbBII', host.command(2, 2000015)[2])
+            if any(mac == macs[1-i] and -110 < rssi < 0 and status == 1 and age < 3000
+                   and failures == 0 for mac, rssi, status, age, failures in records):
+                break
+            time.sleep(0.1)
+        else:
+            pytest.fail('No recent matching fleet key proof')
 
 
 def test_periodic_advertisements(pair):
