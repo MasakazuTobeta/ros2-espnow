@@ -464,7 +464,7 @@ void short_advertisement_bursts_preserve_progress(bool truncate)
     if (truncate) short_frame.resize(short_frame.size() - 2);
     for (unsigned window = 0; window <= bursts; ++window) {
         if (window < bursts)
-            for (unsigned i = 0; i < inputs_per_burst; ++i) core.receive(source, short_frame);
+            for (unsigned i = 0; i < inputs_per_burst; ++i) core.receive(source, short_frame, bridge::Delivery::broadcast);
         const auto request = bridge::radio_frame(0, bridge::service_request, peer, bridge::Bytes(8, window));
         core.receive(peer, request);
         core.tick(window);

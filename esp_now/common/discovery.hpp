@@ -87,7 +87,7 @@ inline void descriptor_group(std::set<Endpoint> &result, const nlohmann::json &r
 }
 #endif
 
-inline std::set<Endpoint> parse_descriptors(ByteView bytes)
+inline std::set<Endpoint> parse_descriptors(ByteView bytes, std::string *probe = nullptr)
 {
     std::string text(bytes.begin(), bytes.end());
     if (text.find('\0') != std::string::npos) throw std::out_of_range("Advertisement NUL");
@@ -97,6 +97,10 @@ inline std::set<Endpoint> parse_descriptors(ByteView bytes)
     std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(
         cJSON_ParseWithOpts(text.c_str(), nullptr, true), cJSON_Delete);
     if (!cJSON_IsObject(root.get())) throw std::out_of_range("Advertisement JSON");
+    if (probe) {
+        auto value = cJSON_GetObjectItemCaseSensitive(root.get(), "probe");
+        if (cJSON_IsString(value)) *probe = value->valuestring;
+    }
     descriptor_group(result, root.get(), "topics", 0);
     descriptor_group(result, root.get(), "services", 1);
     descriptor_group(result, root.get(), "actions", 2);
@@ -104,6 +108,8 @@ inline std::set<Endpoint> parse_descriptors(ByteView bytes)
     try {
         const auto root = nlohmann::json::parse(text);
         if (!root.is_object()) throw std::out_of_range("Advertisement JSON");
+        if (probe && root.contains("probe") && root["probe"].is_string())
+            *probe = root["probe"].get<std::string>();
         descriptor_group(result, root, "topics", 0);
         descriptor_group(result, root, "services", 1);
         descriptor_group(result, root, "actions", 2);

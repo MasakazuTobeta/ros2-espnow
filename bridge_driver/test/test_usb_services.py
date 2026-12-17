@@ -123,6 +123,32 @@ def test_temporary_key_is_explicit_and_checked(usb):
         assert key.hex() not in result.reason
 
 
+def test_peer_state(usb):
+    node, radio, _, _, _, _ = usb
+    client = node.create_client(Trigger, '/espnow_driver/get_peer_state')
+    assert client.wait_for_service(timeout_sec=2)
+
+    def query(data, prop=2000015):
+        future = client.call_async(Trigger.Request())
+        tid, payload = radio.expect(2, 2000015)
+        assert not payload
+        radio.reply(tid, 6, prop, data)
+        return response(node, future)
+
+    assert not query(b'\x02', 0).success
+    assert not query(b'bad').success
+    assert not query(bytes(7) + b'\x03' + bytes(8)).success
+    assert json.loads(query(b'').message) == {'peers': []}
+    data = b''.join(struct.pack('<6sbBII', bytes([2, 0, 0, 0, 0, i]), -60 + i, i, 500 + i, i)
+                    for i in range(3))
+    result = query(data)
+    assert result.success
+    assert json.loads(result.message)['peers'] == [
+        dict(mac=f'02:00:00:00:00:0{i}', rssi=-60 + i, key_status=label,
+             last_seen_ms_ago=500 + i, ack_timeouts=i)
+        for i, label in enumerate(['unknown', 'matched', 'mismatched'])]
+
+
 def test_transport_peer_services_forward_management_over_spinel(usb):
     node, radio, _, _, _, _ = usb
     listing = node.create_client(Trigger, '/espnow_driver/get_transport_peers')
@@ -222,6 +248,13 @@ def check_live_peer_services(node, port, retained, added):
     group = MutuallyExclusiveCallbackGroup()
     node.create_service(AddTwoInts, '/side2/sum', add, callback_group=group)
     assert all(client.wait_for_service(timeout_sec=8) for client in (state, listing, editing, proxy))
+    peers = node.create_client(Trigger, prefix + 'get_peer_state')
+    assert peers.wait_for_service(timeout_sec=3)
+    reply = response(node, peers.call_async(Trigger.Request()))
+    assert reply.success
+    peer, = json.loads(reply.message)['peers']
+    assert peer['mac'] == '02:00:00:00:00:02'
+    assert peer['rssi'] == -40 and peer['key_status'] == 'unknown' and peer['ack_timeouts'] == 0
     old = connection_state(node, state)
     pending = proxy.call_async(AddTwoInts.Request(a=17, b=25))
     try:

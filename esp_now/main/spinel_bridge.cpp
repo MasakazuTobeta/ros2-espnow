@@ -3,6 +3,7 @@
 #include "soc/soc_caps.h"
 #if CONFIG_BRIDGE_ESP_NOW
 #include "radio_adapter.hpp"
+#include "esp_random.h"
 #endif
 #include "serial_adapter.hpp"
 #include "esp_log.h"
@@ -67,6 +68,8 @@ void run(const bridge::Bytes &mac)
     auto &core = application.network();
     core.set_channel = [](uint8_t value) { return radio.channel(value); };
     core.change_peer = [](const auto &peer, bool insert) { return radio.peer(peer, insert); };
+    core.probes.random = esp_fill_random;
+    core.probes.sign = [](auto data, auto *tag) { return radio.sign_probe(data, tag); };
     core.set_fleet_key = [](auto key) { return radio.replace_key(key); };
     core.set_rate = [](auto value, const auto &peers) { return radio.rate(value, peers); };
 #endif

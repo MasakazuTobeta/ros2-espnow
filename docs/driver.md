@@ -105,6 +105,28 @@ The override lives in RAM until the next ESP32 reset, including a watchdog
 reset. The driver never loads it automatically on startup or reconnection.
 The host file remains on disk. UDP-NOW does not support this service.
 
+## Peer state
+
+Query the radio for peers with recent advertisements. The Trigger response
+contains JSON in `message` on success. An empty list means no recent peers.
+Older firmware without this property returns `success=false`.
+
+```bash
+ros2 service call /espnow_driver/get_peer_state std_srvs/srv/Trigger '{}'
+```
+
+```json
+{"peers":[{"mac":"02:00:00:00:00:01","rssi":-48,"last_seen_ms_ago":270,"key_status":"matched","ack_timeouts":0}]}
+```
+
+- RSSI (dBm) and age describe the last advertisement. UDP-NOW uses synthetic RSSI.
+- `matched` and `mismatched` report the most recent [key check](discovery.md#peer-diagnostics).
+  Allow a few advertisement cycles after startup or rekeying. Missing or expired
+  evidence and UDP-NOW give `unknown`. Tampering can also cause a mismatch.
+- `ack_timeouts` counts outgoing transfers that exhausted ACK retries during
+  the current peer registration. Rekeying or removing the peer clears the count.
+  Packet loss can cause timeouts even when keys match.
+
 ## Transport peers
 
 `~/get_transport_peers` returns the active endpoint list as JSON in a

@@ -9,7 +9,12 @@ exercises the driver's serial disconnect and recovery path. See the
 
 The PTY carries [Spinel over HDLC-Lite](usb-protocol.md). Each UDP datagram
 contains one complete [ESP-NOW frame](discovery.md#provisional-wire-format),
-including the sender MAC and CRC.
+including the sender MAC and CRC. The wire format omits the destination
+MAC. The sender validates it before UDP fan-out. On receive, advertisements
+represent logical broadcasts and other defined functions represent unicast.
+Linux IP_PKTINFO also identifies actual IPv4 group delivery, which may
+only carry advertisements. The receiver cannot verify how many endpoints
+received separate copies of a unicast datagram.
 
 The shared Spinel loop processes bounded serial and radio batches, updates
 timers and drains a 32-frame serial queue. Linux waits on PTY and UDP

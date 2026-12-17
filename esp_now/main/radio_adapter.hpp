@@ -51,6 +51,10 @@ public:
         ESP_ERROR_CHECK(esp_now_register_send_cb(sent));
         ESP_ERROR_CHECK(peer(bridge::broadcast, true) ? ESP_OK : ESP_FAIL);
     }
+    bool sign_probe(bridge::ByteView data, uint8_t *tag) const
+    {
+        return radio_keys::derive(secret_, data.data(), data.size(), tag);
+    }
     bool replace_key(bridge::ByteView key)
     {
         if (key.size() != sizeof(secret_) || radio_keys::install_pmk(key.data()) != ESP_OK) return false;
@@ -111,9 +115,9 @@ public:
         uint8_t slot;
         for (unsigned i = 0; i < bridge::radio_receive_batch && xQueueReceive(input_, &slot, 0) == pdTRUE; ++i) {
             const auto &packet = rx_packets_[slot];
-            if (packet.unicast && !esp_now_is_peer_exist(packet.mac)) ++drops_;
+            if (packet.delivery == bridge::Delivery::unicast && !esp_now_is_peer_exist(packet.mac)) ++drops_;
             else core.receive(bridge::Bytes(packet.mac, packet.mac + 6),
-                              bridge::ByteView(packet.data, packet.size), packet.rssi);
+                              bridge::ByteView(packet.data, packet.size), packet.delivery, packet.rssi);
             release_rx_slot(slot);
         }
         core.receive_drops(drops_.exchange(0));
@@ -146,7 +150,7 @@ private:
     static constexpr unsigned rx_queue_capacity = 16;
     static constexpr unsigned rx_slot_count = rx_queue_capacity + 1;
     static_assert(rx_slot_count < 32);
-    struct Packet { uint8_t mac[6]; uint16_t size; int8_t rssi; bool unicast; uint8_t data[bridge::radio_frame_limit]; };
+    struct Packet { uint8_t mac[6]; uint16_t size; int8_t rssi; bridge::Delivery delivery; uint8_t data[bridge::radio_frame_limit]; };
     static void antenna()
     {
 #if CONFIG_BRIDGE_XIAO_C6
@@ -165,6 +169,8 @@ private:
     }
     static bool enqueue_received(const esp_now_recv_info_t *info, const uint8_t *data, uint16_t size)
     {
+        const bool group = info->des_addr[0] & 1;
+        if (group && std::memcmp(info->des_addr, bridge::broadcast.data(), 6)) return false;
         const auto free_slots = free_rx_slots_.load(std::memory_order_relaxed);
         if (!free_slots) return false;
         const auto slot = uint8_t(__builtin_ctz(free_slots));
@@ -173,7 +179,7 @@ private:
         auto &packet = rx_packets_[slot];
         std::memcpy(packet.mac, info->src_addr, 6);
         std::memcpy(packet.data, data, size);
-        packet.unicast = !(info->des_addr[0] & 1);
+        packet.delivery = group ? bridge::Delivery::broadcast : bridge::Delivery::unicast;
         packet.size = size;
         packet.rssi = info->rx_ctrl->rssi;
         if (xQueueSend(input_, &slot, 0) == pdTRUE) return true;

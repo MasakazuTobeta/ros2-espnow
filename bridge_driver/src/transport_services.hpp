@@ -4,6 +4,8 @@
 #include <arpa/inet.h>
 #include <charconv>
 #include <optional>
+#include <iomanip>
+#include <sstream>
 #include <filesystem>
 #include <sys/stat.h>
 #include <nlohmann/json.hpp>
@@ -14,6 +16,16 @@
 #include <std_srvs/srv/trigger.hpp>
 
 namespace host {
+
+inline std::string mac_text(bridge::ByteView address)
+{
+    std::ostringstream mac;
+    for (auto byte : address) {
+        if (mac.tellp() > 0) mac << ':';
+        mac << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
+    }
+    return mac.str();
+}
 
 class TransportServices {
 public:
@@ -26,6 +38,10 @@ public:
         reload_ = node.create_service<Edit>("~/reload_fleet_key",
             [this](Header header, const std::shared_ptr<Edit::Request> request) {
                 reload_key(header, *request);
+            });
+        peers_ = node.create_service<Trigger>("~/get_peer_state",
+            [this](Header header, const std::shared_ptr<Trigger::Request>) {
+                read_peers(header);
             });
         list_ = node.create_service<Trigger>("~/get_transport_peers",
             [this](Header header, const std::shared_ptr<Trigger::Request>) {
@@ -142,6 +158,41 @@ private:
         }, bridge::fleet_key_property);
     }
 
+    static std::string peer_json(bridge::ByteView value)
+    {
+        static constexpr const char *labels[] = {"unknown", "matched", "mismatched"};
+        auto peers = nlohmann::json::array();
+        bridge::Reader reader(value);
+        while (reader.remaining()) {
+            const auto mac = mac_text(reader.take_view(6));
+            const auto rssi = int8_t(reader.number(1));
+            const auto verdict = reader.number(1);
+            if (verdict >= std::size(labels)) throw std::out_of_range("Invalid peer key status");
+            const auto age = reader.number(4);
+            peers.push_back({{"mac", mac}, {"rssi", rssi}, {"key_status", labels[verdict]},
+                             {"last_seen_ms_ago", age}, {"ack_timeouts", reader.number(4)}});
+        }
+        return nlohmann::json{{"peers", std::move(peers)}}.dump();
+    }
+
+    void read_peers(const Header &header)
+    {
+        request(2, {}, [this, header](unsigned status, bridge::ByteView value) {
+            Trigger::Response response;
+            if (status == 2) response.message = "Transport does not support peer diagnostics";
+            else if (status) response.message = "Peer state unavailable (status " + std::to_string(status) + ")";
+            else {
+                try {
+                    response.message = peer_json(value);
+                    response.success = true;
+                } catch (const std::out_of_range &) {
+                    response.message = "Invalid peer state response";
+                }
+            }
+            respond(*peers_, header, std::move(response));
+        }, bridge::peer_state_property);
+    }
+
     static std::string endpoint_text(bridge::Reader &reader)
     {
         const auto address = reader.take_view(4);
@@ -238,7 +289,7 @@ private:
     Link &link_;
     std::function<bool()> connected_;
     std::filesystem::path key_dir_;
-    rclcpp::Service<Trigger>::SharedPtr list_;
+    rclcpp::Service<Trigger>::SharedPtr list_, peers_;
     rclcpp::Service<Edit>::SharedPtr edit_, reload_;
     Link::Completion reply_;
 };

@@ -282,15 +282,6 @@ private:
                 connection_state(*response);
             });
     }
-    static std::string mac_text(bridge::ByteView address)
-    {
-        std::ostringstream mac;
-        for (auto byte : address) {
-            if (mac.tellp() > 0) mac << ':';
-            mac << std::hex << std::setw(2) << std::setfill('0') << unsigned(byte);
-        }
-        return mac.str();
-    }
     void connection_state(ConnectionState::Response &response)
     {
         std::error_code error;

@@ -30,6 +30,7 @@ behavior.
 | --- | --- | --- |
 | `~/set_bootloader` | `std_srvs/srv/SetBool` | `true` enters BOOT, `false` returns to execution and restores configuration. |
 | `~/reload_fleet_key` | `rcl_interfaces/srv/SetParametersAtomically` | Select a [temporary ESP-NOW key](../docs/driver.md#temporary-fleet-key) by file path. |
+| `~/get_peer_state` | `std_srvs/srv/Trigger` | Lists [peer RSSI, advertisement age, key status and ACK timeouts](../docs/driver.md#peer-state). |
 | `~/get_connection_state` | `std_srvs/srv/Trigger` | Returns JSON in `message`, including port presence, BOOT state and MAC. |
 
 Use the [transport peer services](../docs/driver.md#transport-peers) to list

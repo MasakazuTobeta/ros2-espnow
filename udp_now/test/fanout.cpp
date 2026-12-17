@@ -41,7 +41,7 @@ struct Rig {
     void learn(const Bytes &mac)
     {
         std::string json = "{\"topics\":[{\"name_hash\":\"7d7d7d7d\",\"type_hash\":\"7d7d7d7d\"}]}";
-        core.receive(mac, bridge::radio_frame(0, 0x101, mac, Bytes(json.begin(), json.end())));
+        core.receive(mac, bridge::radio_frame(0, 0x101, mac, Bytes(json.begin(), json.end())), bridge::Delivery::broadcast);
     }
     Bytes batch(Bytes wire = {}, uint32_t handle = 0)
     {

@@ -1,6 +1,7 @@
 #include "../esp_now/common/spinel_application.hpp"
 #include <map>
 #include <chrono>
+#include <cstring>
 #include <climits>
 #include <yaml-cpp/yaml.h>
 #include <arpa/inet.h>
@@ -50,6 +51,9 @@ public:
         socket_ = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
         if (socket_ < 0 || bind(socket_, reinterpret_cast<sockaddr *>(&local_), sizeof(local_)))
             throw std::runtime_error("UDP bind failed");
+        const int enabled = 1;
+        if (setsockopt(socket_, IPPROTO_IP, IP_PKTINFO, &enabled, sizeof(enabled)))
+            throw std::runtime_error("Cannot inspect UDP destination");
         char tty[128];
         termios settings{};
         cfmakeraw(&settings);
@@ -217,20 +221,37 @@ private:
                ssize_t(wire.size());
     }
 
+    // Linux reports the packet destination and the local address separately
+    // for broadcasts and multicast. Missing metadata must never admit data.
+    static bool individual_destination(msghdr &message)
+    {
+        for (auto *c = CMSG_FIRSTHDR(&message); c; c = CMSG_NXTHDR(&message, c)) {
+            if (c->cmsg_level != IPPROTO_IP || c->cmsg_type != IP_PKTINFO) continue;
+            in_pktinfo info{};
+            std::memcpy(&info, CMSG_DATA(c), sizeof(info));
+            return info.ipi_addr.s_addr == info.ipi_spec_dst.s_addr;
+        }
+        return false;
+    }
+
     void read_radio(bridge::NetworkCore &core)
     {
         std::array<uint8_t, bridge::radio_frame_limit + 1> buffer;
         for (unsigned i = 0; i < bridge::radio_receive_batch; ++i) {
             sockaddr_in source{};
-            socklen_t length = sizeof(source);
-            const auto size = recvfrom(socket_, buffer.data(), buffer.size(), 0,
-                                       reinterpret_cast<sockaddr *>(&source), &length);
+            alignas(cmsghdr) char control[CMSG_SPACE(sizeof(in_pktinfo))];
+            iovec data{buffer.data(), buffer.size()};
+            msghdr message{&source, sizeof(source), &data, 1, control, sizeof(control), 0};
+            const auto size = recvmsg(socket_, &message, 0);
             if (size < 0) break;
             if (size > ssize_t(bridge::radio_frame_limit) || !has_endpoint(peers_, source)) continue;
             const bridge::ByteView wire(buffer.data(), size);
             try {
                 const auto frame = bridge::parse_radio(wire);
-                if (core.receive_frame(frame, wire)) routes_[frame.source] = source;
+                // UDP fan-out sends identical datagrams without a destination MAC.
+                const auto delivery = frame.function == bridge::advertisement_code || !individual_destination(message)
+                    ? bridge::Delivery::broadcast : bridge::Delivery::unicast;
+                if (core.receive_frame(frame, wire, delivery)) routes_[frame.source] = source;
             } catch (const std::out_of_range &) {
                 core.receive_drops(1);
                 std::cerr << "Invalid radio frame\n";
