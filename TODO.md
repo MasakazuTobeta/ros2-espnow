@@ -5,7 +5,8 @@
 - [ ] Document the standard development environment and dependency installation procedure.
 - [x] Document the [USB profile](docs/usb-protocol.md), [discovery design](docs/discovery.md) and [hardware procedures](docs/firmware-bringup.md).
 - [ ] Define branch, commit, and PR conventions.
-- [ ] Add key-based peer authentication and ESP-NOW traffic encryption in a future release.
+- [x] Encrypt ESP-NOW unicast traffic with per-pair keys.
+- [ ] Authenticate discovery and support individual device credentials.
 
 - [x] Connect the shared Spinel core to ESP-IDF and verify basic native ESP-NOW bridging with up to four XIAO ESP32-C6 boards.
 - [ ] Compare hardware and [UDP-NOW](udp_now/README.md) under sustained traffic, loss and queue saturation.

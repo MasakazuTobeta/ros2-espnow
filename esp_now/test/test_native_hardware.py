@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'udp_now/test'))
-from test_spinel import Host, check_bounded_advertisement_load, hdlc, packed, radio
+from test_spinel import Host, check_bounded_advertisement_load, check_peer_capacity, hdlc, packed, radio
 
 EVIDENCE = Path('/evidence')
 
@@ -26,7 +26,7 @@ def probe(device):
         result = host.command(2, 2000000)
         assert result[:2] == (6, 2000000)
         version, mac, limit, peers = struct.unpack('<H6sHH', result[2])
-        assert (version, limit, peers) == (1, 1470, 19)
+        assert (version, limit, peers) == (1, 1470, 17)
         assert mac.hex(':') == device['mac']
         assert host.command(2, 2000006) == (6, 2000006, b'\x04')
         rate = host.command(2, 2000012)
@@ -167,6 +167,7 @@ def radio_counts(host):
 def test_feedback_replay_and_retry_limit(pair):
     (sender, receiver), (source, target) = pair
     assert sender.command(4, 2000001, target)[:2] == (7, 2000001)
+    assert receiver.command(4, 2000001, source)[:2] == (7, 2000001)
     prefix = os.urandom(4) + struct.pack('>III', 1, 10, 20)
     body = b'\x00\x01\x00\x00' + os.urandom(16) + bytes(4)
     wire = radio(0x412, source, prefix + body)
@@ -199,6 +200,7 @@ def test_feedback_replay_and_retry_limit(pair):
 def test_maximum_escaped_frame(pair):
     hosts, macs = pair
     assert hosts[0].command(4, 2000001, macs[1])[:2] == (7, 2000001)
+    assert hosts[1].command(4, 2000001, macs[0])[:2] == (7, 2000001)
     lengths = []
     for index in range(20):
         payload = struct.pack('<I', index) + bytes([0x7d]) * 1452
@@ -214,6 +216,11 @@ def test_maximum_escaped_frame(pair):
     assert hosts[0].command(2, 2000000)[:2] == (6, 2000000)
     (EVIDENCE / 'maximum-frame.json').write_text(
         json.dumps(dict(deliveries=20, oversized_rejected=True, usb_lengths=lengths)))
+
+
+def test_encrypted_peer_capacity(pair):
+    hosts, _ = pair
+    check_peer_capacity(hosts[0])
 
 
 def test_periodic_advertisements(pair):

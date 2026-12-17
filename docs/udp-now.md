@@ -36,7 +36,7 @@ next broadcast. A restart reloads the startup YAML.
 
 ## Spinel implementation limits
 
-The shared core supports 19 unicast peers. See the radio protocol for
+UDP-NOW mirrors the 17-peer limit but sends plaintext datagrams. See the radio protocol for
 [advertisement size](discovery.md#packet-capacity),
 [queue priorities](discovery.md#advertisement-scheduling-and-validation),
 [Topic retries](discovery.md#topic-data) and

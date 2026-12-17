@@ -108,7 +108,21 @@ routes and unicast peers. The broadcast peer stays registered. The
 
 ## Trust model
 
-The first release assumes a trusted radio environment. A peer discovered in the same scope may invoke Services and Actions exposed through YAML, subject to the normal routing rules. Discovery and MAC registration establish routes without authenticating the sender. Radio frames are unencrypted. Key-based peer authentication and radio encryption are planned for a future release.
+Native ESP-NOW encrypts unicast data and ACKs with SDK CCMP. Each board
+registers up to 17 encrypted peers (18 boards including itself). Broadcast
+discovery stays public and unauthenticated. Both boards must learn each
+other before exchanging encrypted data. An empty advertisement is enough.
+
+A private 32-byte fleet key is embedded at build time. Derive the 16-byte
+PMK and LMK from the first 16 bytes of HMAC-SHA256 keyed by the fleet key.
+The PMK input is ASCII `PMK`. The LMK input is ASCII `LMK` followed by the
+two six-byte station MACs in ascending byte order. Registration failure
+never enables plaintext unicast.
+
+Use [private firmware builds](../esp_now/README.md#fleet-key) on trusted
+devices. Every holder of the fleet key can derive every pair's keys.
+Discovery can still consume slots or influence routing. Keep UDP-NOW on
+a trusted network. It emulates the peer limit without radio encryption.
 
 ## Provisional wire format
 

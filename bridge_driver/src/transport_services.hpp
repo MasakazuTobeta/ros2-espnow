@@ -4,6 +4,8 @@
 #include <arpa/inet.h>
 #include <charconv>
 #include <optional>
+#include <filesystem>
+#include <sys/stat.h>
 #include <nlohmann/json.hpp>
 #include <utility>
 #include <rcl_interfaces/msg/parameter_type.hpp>
@@ -13,13 +15,20 @@
 
 namespace host {
 
-class TransportPeers {
+class TransportServices {
 public:
-    TransportPeers(rclcpp::Node &node, Link &link, std::function<bool()> connected)
+    TransportServices(rclcpp::Node &node, Link &link, std::function<bool()> connected)
         : logger_(node.get_logger()), link_(link), connected_(std::move(connected))
     {
-        list_ = node.create_service<List>("~/get_transport_peers",
-            [this](Header header, const std::shared_ptr<List::Request>) {
+        rcl_interfaces::msg::ParameterDescriptor descriptor;
+        descriptor.read_only = true;
+        key_dir_ = node.declare_parameter<std::string>("fleet_key_dir", "", descriptor);
+        reload_ = node.create_service<Edit>("~/reload_fleet_key",
+            [this](Header header, const std::shared_ptr<Edit::Request> request) {
+                reload_key(header, *request);
+            });
+        list_ = node.create_service<Trigger>("~/get_transport_peers",
+            [this](Header header, const std::shared_ptr<Trigger::Request>) {
                 read_page(header, {});
             });
         edit_ = node.create_service<Edit>("~/edit_transport_peers",
@@ -31,7 +40,7 @@ public:
     void disconnected() { complete(disconnected_status); }
 
 private:
-    using List = std_srvs::srv::Trigger;
+    using Trigger = std_srvs::srv::Trigger;
     using Edit = rcl_interfaces::srv::SetParametersAtomically;
     using Header = std::shared_ptr<rmw_request_id_t>;
     static constexpr unsigned disconnected_status = UINT32_MAX;
@@ -56,16 +65,17 @@ private:
     {
         try { service.send_response(*header, response); }
         catch (const std::exception &error) {
-            RCLCPP_ERROR(logger_, "Cannot send transport peer response: %s", error.what());
+            RCLCPP_ERROR(logger_, "Cannot send transport response: %s", error.what());
         }
     }
 
-    void request(uint32_t operation, Bytes bytes, Link::Completion reply)
+    void request(uint32_t operation, Bytes bytes, Link::Completion reply,
+                 uint32_t property = bridge::transport_peers_property)
     {
         if (!connected_()) { reply(disconnected_status, {}); return; }
         if (reply_ || link_.full()) { reply(12, {}); return; }
         reply_ = std::move(reply);
-        link_.command(operation, bridge::transport_peers_property, std::move(bytes),
+        link_.command(operation, property, std::move(bytes),
                       [this](unsigned status, bridge::ByteView value) { complete(status, value); },
                       {}, milliseconds() + 2000);
     }
@@ -73,6 +83,63 @@ private:
     void complete(unsigned status, bridge::ByteView value = {})
     {
         if (auto reply = std::exchange(reply_, {})) reply(status, value);
+    }
+
+    void key_result(const Header &header, bool success, const std::string &message)
+    {
+        Edit::Response response;
+        response.result.successful = success;
+        response.result.reason = message;
+        respond(*reload_, header, std::move(response));
+    }
+
+    static std::string key_error(unsigned status)
+    {
+        if (status == 2) return "Transport does not support temporary keys";
+        if (status == 12) return "Transport busy, pause traffic and retry";
+        if (status == disconnected_status) return "Transport disconnected, key state unknown";
+        return "Temporary key update failed";
+    }
+
+    std::filesystem::path key_path(const Edit::Request &request) const
+    {
+        if (request.parameters.size() != 1) return {};
+        const auto &field = request.parameters.front();
+        if (field.name != "path" || field.value.type != rcl_interfaces::msg::ParameterType::PARAMETER_STRING)
+            return {};
+        const std::filesystem::path path(field.value.string_value);
+        const auto name = path.filename();
+        if (name.empty() || name == "." || name == ".." || path.native().find('\0') != std::string::npos)
+            return {};
+        const auto local = key_dir_ / name;
+        if (path != name && path != local) return {};
+        return local;
+    }
+
+    void reload_key(const Header &header, const Edit::Request &input)
+    {
+        if (key_dir_.empty()) return key_result(header, false, "Set fleet_key_dir at startup");
+        auto path = key_path(input);
+        if (path.empty()) return key_result(header, false, "Expected one string path inside fleet_key_dir");
+        request(2, {}, [this, header, path](unsigned status, bridge::ByteView mode) {
+            if (status || mode.size() != 1 || mode[0] > 1)
+                return key_result(header, false, key_error(status));
+            send_key(header, path);
+        }, bridge::fleet_key_property);
+    }
+
+    void send_key(const Header &header, const std::filesystem::path &path)
+    {
+        Bytes key(bridge::fleet_key_size);
+        int fd = open(path.c_str(), O_NOFOLLOW | O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        struct stat info{};
+        const bool valid = fd >= 0 && !fstat(fd, &info) && S_ISREG(info.st_mode) &&
+            info.st_size == off_t(key.size()) && read(fd, key.data(), key.size()) == ssize_t(key.size());
+        if (fd >= 0) close(fd);
+        if (!valid) return key_result(header, false, "Expected a readable 32-byte fleet key file");
+        request(3, std::move(key), [this, header](unsigned status, bridge::ByteView) {
+            key_result(header, !status, status ? key_error(status) : "Temporary key active until ESP32 reset");
+        }, bridge::fleet_key_property);
     }
 
     static std::string endpoint_text(bridge::Reader &reader)
@@ -110,7 +177,7 @@ private:
         }
         request(2, std::move(query), [this, header, page = std::move(listing)](
                 unsigned status, bridge::ByteView value) mutable {
-            List::Response response;
+            Trigger::Response response;
             try {
                 if (status) response.message = reason(status);
                 else if (!append_page(page, value)) return read_page(header, std::move(page));
@@ -170,8 +237,9 @@ private:
     rclcpp::Logger logger_;
     Link &link_;
     std::function<bool()> connected_;
-    rclcpp::Service<List>::SharedPtr list_;
-    rclcpp::Service<Edit>::SharedPtr edit_;
+    std::filesystem::path key_dir_;
+    rclcpp::Service<Trigger>::SharedPtr list_;
+    rclcpp::Service<Edit>::SharedPtr edit_, reload_;
     Link::Completion reply_;
 };
 }  // namespace host

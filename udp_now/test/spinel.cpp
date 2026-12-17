@@ -119,12 +119,44 @@ void rejected_request_is_never_retried()
     require(requests == 0);
 }
 
+void temporary_key_is_write_only()
+{
+    using namespace bridge;
+    Bytes peer{2,0,0,0,0,2}, response;
+    NetworkCore core({2,0,0,0,0,1}, [](const auto &, const auto &) { return true; },
+                     [&](const auto &value) { response = value; return true; }, true);
+    const Bytes key(32, 0x7e);
+    const auto update = command(3, fleet_key_property, key);
+    const auto query = command(2, fleet_key_property, {});
+    core.usb(update);
+    require(response == command(6, 0, {2}));
+    unsigned updates = 0;
+    core.set_fleet_key = [&](ByteView value) { ++updates; return value == bytes_view(key); };
+    core.usb(query);
+    require(response == command(6, fleet_key_property, {0}));
+    for (auto size : {0, 31, 33}) {
+        core.usb(command(3, fleet_key_property, Bytes(size)));
+        require(response == command(6, 0, {3}) && !updates);
+    }
+    core.usb(command(4, peers_property, peer));
+    core.change_peer = [](const auto &, bool) { return false; };
+    core.usb(update);
+    require(response == command(6, 0, {1}) && !updates);
+    core.change_peer = [](const auto &, bool) { return true; };
+    core.usb(update);
+    require(response == command(6, 0, {0}) && updates == 1);
+    core.usb(command(2, peers_property, {}));
+    require(response == command(6, peers_property, {}));
+    core.usb(query);
+    require(response == command(6, fleet_key_property, {1}));
+}
+
 void asynchronous_completion()
 {
     bridge::Bytes local{2,0,0,0,0,1}, peer{2,0,0,0,0,2}, response;
     unsigned calls = 0;
     bridge::NetworkCore core(local, [&](const auto &, const auto &) { ++calls; return true; },
-        [&](const auto &value) { response = value; return true; }, true, 19);
+        [&](const auto &value) { response = value; return true; }, true, bridge::native_peer_capacity);
     core.usb(command(4, bridge::peers_property, peer));
     auto wire = bridge::radio_frame(0, 0x201, local, bridge::Bytes(8));
     auto value = peer;
@@ -135,6 +167,9 @@ void asynchronous_completion()
     core.tick(1);
     core.tick(2);
     require(calls == 1 && response.empty());
+    core.set_fleet_key = [](bridge::ByteView) -> bool { throw std::runtime_error("Rekey during TX"); };
+    core.usb(command(3, bridge::fleet_key_property, bridge::Bytes(32)));
+    require(response == command(6, 0, {12}));
     core.radio_complete(false);
     require(response == bridge::Bytes({0x81,6,0,1}));
     core.radio_complete(true);
@@ -486,6 +521,7 @@ int main()
     short_advertisement_bursts_preserve_progress(true);
     short_advertisement_bursts_preserve_progress(false);
     activity_led();
+    temporary_key_is_write_only();
     asynchronous_completion();
     queued_host_send_has_a_deadline();
     hardware_control_failure();

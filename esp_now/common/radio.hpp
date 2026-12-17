@@ -26,6 +26,8 @@ constexpr uint32_t routes_property = 2000009;
 constexpr uint32_t expired_property = 2000010;
 constexpr uint32_t rate_property = 2000012;
 constexpr uint32_t transport_peers_property = 2000013;
+constexpr uint32_t fleet_key_property = 2000014;
+constexpr std::size_t fleet_key_size = 32;
 constexpr std::size_t ipv4_endpoint_size = 6, transport_peer_page_size = 128;
 inline constexpr std::array<uint32_t, 11> phy_rates_kbps{
     250, 500, 1000, 2000, 5500, 6000, 9000, 11000, 12000, 18000, 24000};
@@ -49,7 +51,7 @@ bool change_phy_rate(const std::set<Bytes> &peers, uint32_t previous, uint32_t n
 }
 constexpr std::size_t duplicate_capacity = 128;
 constexpr std::size_t radio_frame_limit = 1470;
-constexpr uint16_t native_peer_capacity = 19;
+constexpr uint16_t native_peer_capacity = 17;
 
 constexpr uint16_t advertisement_code = 0x101;
 constexpr uint16_t topic_code = 0x201;

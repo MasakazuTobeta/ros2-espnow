@@ -1,4 +1,5 @@
 CONFIG_BRIDGE_ESP_NOW=y
+CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM=17
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
 # ESP-NOW uses station mode without joining an access point.

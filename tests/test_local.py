@@ -46,8 +46,14 @@ def test_firmware(target, tmp_path):
         '-v', f'{output}:/out', 'espressif/idf:release-v5.4', 'bash', '-ec',
         'target="$1" && cp -a /src /tmp/esp_now && cd /tmp/esp_now && '
         'idf.py -B build -D SDKCONFIG=/tmp/sdkconfig-spinel '
-        f'{profile}-D IDF_TARGET="$target" build && cd build && shift && cp --parents "$@" /out/ && '
+        f'{profile}-D IDF_TARGET="$target" build && '
+        'key=/tmp/.runtime/esp_now/fleet.key && test "$(stat -c %a "$key")" = 600 && '
+        'cp "$key" /tmp/initial.key && idf.py -B build reconfigure && cmp "$key" /tmp/initial.key && '
+        'cd build && shift && cp --parents "$@" /out/ && '
+        'python3 -c "from pathlib import Path; key = Path(\'/tmp/initial.key\').read_bytes(); '
+        'assert len(key) == 32 and key in Path(\'swarmtalk_firmware.bin\').read_bytes()" && '
         'grep -qx CONFIG_BRIDGE_ESP_NOW=y /tmp/sdkconfig-spinel && '
+        'grep -qx CONFIG_ESP_WIFI_ESPNOW_MAX_ENCRYPT_NUM=17 /tmp/sdkconfig-spinel && '
         '! grep -Ex "CONFIG_ESP_WIFI_(SOFTAP_SUPPORT|ENTERPRISE_SUPPORT|ENABLE_WPA3_SAE|ENABLE_WPA3_OWE_STA)=y" '
         '/tmp/sdkconfig-spinel && '
         'python3 /src/test/check_watchdog_config.py /tmp/sdkconfig-spinel', 'bash', target, *artifacts)

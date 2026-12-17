@@ -153,7 +153,9 @@ board profiles. The profile enables size optimization to fit the standard 1 MB a
 partition. The adapter initializes Wi-Fi in station mode without joining
 an access point. XIAO C6 selects the onboard antenna through GPIO3/GPIO14.
 The shared core applies channel and peer changes through checked callbacks.
-One hardware peer slot is reserved for broadcasts, leaving 19 unicast peers.
+The adapter registers one plaintext broadcast address and up to 17 encrypted
+unicast peers. Provision the same [fleet key](../esp_now/README.md#fleet-key)
+on all boards. A successful radio completion does not confirm decryption.
 
 Wi-Fi callbacks only enqueue bounded RX packets and TX completion. The main
 loop processes input, timers and serial output. Exactly one radio operation

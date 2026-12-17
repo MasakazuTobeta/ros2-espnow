@@ -31,7 +31,7 @@ struct Rig {
         if (!serial_accepted) return false;
         replies.push_back(value);
         return true;
-    }, true};
+    }, true, bridge::native_peer_capacity};
     Rig()
     {
         learn(first);
@@ -159,7 +159,7 @@ void maximum_batch_fits_one_usb_frame()
     Rig rig;
     std::vector<Bytes> targets;
     rig.core.usb(command(3, bridge::peers_property));
-    for (unsigned i = 0; i < 19; ++i) {
+    for (unsigned i = 0; i < bridge::native_peer_capacity; ++i) {
         Bytes mac{2,0,0,0,1,uint8_t(i)};
         rig.learn(mac);
         targets.push_back(mac);
@@ -170,11 +170,11 @@ void maximum_batch_fits_one_usb_frame()
     require(request.size() < 2048 && wire.size() == 1470);
     require(bridge::hdlc(request).size() > 2048);
     rig.core.usb(request);
-    for (unsigned i = 1; i <= 19; ++i) {
+    for (unsigned i = 1; i <= bridge::native_peer_capacity; ++i) {
         rig.core.tick(i);
         rig.core.radio_complete(true);
     }
-    require(rig.sent.size() == 19);
+    require(rig.sent.size() == bridge::native_peer_capacity);
     rig.status(0);
 }
 

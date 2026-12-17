@@ -79,6 +79,32 @@ ros2 param set /espnow_driver maintenance_interval_us 1000
 
 The `protocol_namespace` parameter defaults to `ros2-espnow` and contributes to the radio scope.
 
+## Temporary fleet key
+
+Set the read-only startup parameter `-p fleet_key_dir:=/etc/espnow/keys`.
+An empty directory setting disables loading. Only put trusted 32-byte binary
+keys in this directory. Restrict write access and service calls to operators.
+
+Pause traffic and finish active calls and goals. Select a file on the driver
+host by basename or absolute path directly inside the directory. Subdirectories
+and symbolic links are rejected. Only the path travels over ROS. The driver
+reads the file on each call and sends the key over USB in plaintext.
+
+```bash
+ros2 service call /espnow_driver/reload_fleet_key rcl_interfaces/srv/SetParametersAtomically \
+  "{parameters: [{name: path, value: {type: 4, string_value: 'line-a.key'}}]}"
+```
+
+The service uses a single string field named `path` without changing node
+parameters. Check `result.successful` and `result.reason` in the response.
+
+The driver checks support before sending the key. Retry BUSY after traffic
+drains. Success confirms the local update only. The ESP32 removes peers and
+rediscovers them with the new key. Unicast requires matching keys at both ends.
+The override lives in RAM until the next ESP32 reset, including a watchdog
+reset. The driver never loads it automatically on startup or reconnection.
+The host file remains on disk. UDP-NOW does not support this service.
+
 ## Transport peers
 
 `~/get_transport_peers` returns the active endpoint list as JSON in a

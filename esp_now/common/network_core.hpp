@@ -33,6 +33,7 @@ public:
     std::function<bool(uint32_t, const std::set<Bytes> &)> set_rate =
         [](uint32_t, const std::set<Bytes> &) { return true; };
     std::function<unsigned(bool, ByteView, Bytes &)> transport_peers;
+    std::function<bool(ByteView)> set_fleet_key;
     void radio_complete(bool success) { radio_complete(success, now_); }
     void radio_complete(bool success, uint64_t completed_at)
     {
@@ -53,9 +54,9 @@ public:
     }
     void receive_drops(uint32_t count) { rx_drops_ += count; }
     // A platform transport can withdraw an individual endpoint immediately.
-    void forget_transport_peer(const Bytes &mac)
+    bool forget_transport_peer(const Bytes &mac)
     {
-        if (!edit_peer(mac, false)) return;
+        if (!edit_peer(mac, false)) return false;
         discovery_.forget(mac);
         auto peer = learned_.find(mac);
         if (peer != learned_.end()) {
@@ -64,6 +65,7 @@ public:
         }
         erase_entries(pending_, [address = fixed_mac(mac)](const auto &entry) { return entry.first.mac == address; });
         discard_peer_transmissions(mac);
+        return true;
     }
     void usb(const Bytes &data)
     {
@@ -376,6 +378,7 @@ private:
     {
         if (command == 3 && property == stream_property) { transmit(header, input); return; }
         if (command == 3 && property == routed_property) { transmit_routed(header, input); return; }
+        if (property == fleet_key_property) { access_fleet_key(header, command, input); return; }
         const Bytes value(input.begin(), input.end());
         if (command == 2) { get(header, property, value); return; }
         if (property == peers_property) { peer_edit(header, command, value); return; }
@@ -394,6 +397,30 @@ private:
         if (property == discovery_property) { configure_discovery(header, value); return; }
         if (property == rate_property) { configure_rate(header, value); return; }
         status(header, 2);
+    }
+    void access_fleet_key(uint8_t header, uint32_t command, ByteView value)
+    {
+        if (!set_fleet_key) { status(header, 2); return; }
+        if (command == 2 && value.empty()) {
+            reply(header, 6, fleet_key_property, {uint8_t(key_overridden_)});
+            return;
+        }
+        if (command != 3 || value.size() != fleet_key_size) { status(header, 3); return; }
+        status(header, replace_fleet_key(value));
+    }
+    unsigned replace_fleet_key(ByteView value)
+    {
+        if (radio_inflight_ || queue_size() || !pending_.empty() || !topic_pending_.empty()) return 12;
+        while (!peers_.empty()) {
+            const auto peer = *peers_.begin();
+            if (!forget_transport_peer(peer)) return 1;
+        }
+        duplicates_.clear();
+        topic_windows_.clear();
+        if (!set_fleet_key(value)) return 1;
+        key_overridden_ = true;
+        next_advertisement_ = now_;
+        return 0;
     }
     void configure_rate(uint8_t header, const Bytes &value)
     {
@@ -1057,6 +1084,7 @@ private:
     Fanout *radio_fanout_ = nullptr;
     uint16_t peer_capacity_ = 20;
     int8_t rssi_ = -40;
+    bool key_overridden_ = false;
     uint32_t phy_rate_ = 1000;
     Bytes configuration_{0, 1, 0, 0};
     bool enabled_ = false;

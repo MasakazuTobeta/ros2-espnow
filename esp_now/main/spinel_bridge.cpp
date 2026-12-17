@@ -67,6 +67,7 @@ void run(const bridge::Bytes &mac)
     auto &core = application.network();
     core.set_channel = [](uint8_t value) { return radio.channel(value); };
     core.change_peer = [](const auto &peer, bool insert) { return radio.peer(peer, insert); };
+    core.set_fleet_key = [](auto key) { return radio.replace_key(key); };
     core.set_rate = [](auto value, const auto &peers) { return radio.rate(value, peers); };
 #endif
     for (;;) {

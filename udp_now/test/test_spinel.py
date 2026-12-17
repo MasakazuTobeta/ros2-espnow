@@ -206,7 +206,7 @@ def test_readback_and_timeout():
         a, b = pair
         mac_a, mac_b = configure(pair)
         info = a.command(2, 2000000)
-        assert struct.unpack('<H6sHH', info[2]) == (1, mac_a, 1470, 19)
+        assert struct.unpack('<H6sHH', info[2]) == (1, mac_a, 1470, 17)
         assert a.command(2, 2000001)[2] == mac_b
         # Reject a host request with the wrong scope before radio submission.
         frame = radio(0x301, mac_a, b'12345678' + bytes(8), scope=456)
@@ -219,6 +219,21 @@ def test_readback_and_timeout():
         value = struct.pack('<BBH', 0, 3, 123)
         assert a.command(3, 2000002, value)[2] == value
         assert a.command(2, 2000002)[2] == value
+
+
+def check_peer_capacity(host):
+    peers = [bytes((2, 0, 0, 1, 0, i)) for i in range(18)]
+    for mac in peers[:17]:
+        assert host.command(4, 2000001, mac) == (7, 2000001, mac)
+    assert host.command(4, 2000001, peers[-1]) == (6, 0, b'\x0b')
+    assert host.command(2, 2000001)[2] == b''.join(peers[:17])
+    assert host.command(5, 2000001, peers[0]) == (8, 2000001, peers[0])
+    assert host.command(4, 2000001, peers[-1]) == (7, 2000001, peers[-1])
+
+
+def test_peer_capacity():
+    with hosts() as pair:
+        check_peer_capacity(pair[0])
 
 
 def test_invalid_configuration_is_atomic():
